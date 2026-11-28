@@ -1,6 +1,7 @@
+import { saveUnexpectedPage } from '../unexpectedPages.js';
 import { guessContentType, sniffContentType } from './contentType.js';
 import { parseImageDimensions } from './imageDimensions.js';
-import { parseSubmissionPage } from './submission.js';
+import { parseSubmissionPage, type SubmissionPageResult } from './submission.js';
 import type { AudioContentType, ContentType, SubmissionResult } from './submissionInfo.js';
 
 export type Session = { a: string; b: string };
@@ -19,7 +20,11 @@ const BROWSER_HEADERS = {
   'Upgrade-Insecure-Requests': '1',
 };
 
-export async function fetchSubmissionInfo(id: number, session: Session): Promise<SubmissionResult> {
+export async function fetchSubmissionInfo(
+  id: number,
+  session: Session,
+  unexpectedPageDirectory: string,
+): Promise<SubmissionResult> {
   const submissionUrl = `${BASE_URL}/view/${id}`;
   const cookieHeader = `a=${session.a}; b=${session.b}`;
 
@@ -40,7 +45,20 @@ export async function fetchSubmissionInfo(id: number, session: Session): Promise
   }
 
   const html = await response.text();
-  const result = parseSubmissionPage(html);
+  let result: SubmissionPageResult;
+  try {
+    result = parseSubmissionPage(html);
+  } catch (err) {
+    const parseError = err instanceof Error ? err : new Error(String(err));
+    try {
+      Object.assign(parseError, { unexpectedPagePath: await saveUnexpectedPage(unexpectedPageDirectory, id, html) });
+    } catch (saveErr) {
+      Object.assign(parseError, {
+        unexpectedPageSaveError: saveErr instanceof Error ? saveErr.message : String(saveErr),
+      });
+    }
+    throw parseError;
+  }
 
   if (result.type === 'image') {
     const { sizeBytes, contentType, width, height } = await fetchImageMeta(result.info.imageUrl, cookieHeader);

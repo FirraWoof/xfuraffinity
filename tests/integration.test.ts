@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,8 @@ const blockedHtml = fixture('blocked.html');
 const offlineHtml = fixture('offline.html');
 const imageBbcodeDescHtml = fixture('image-bbcode-desc.html');
 const imageRichDescHtml = fixture('image-rich-desc.html');
+const unexpectedHtml =
+  '<!doctype html><html><head><title>Unexpected upstream page</title></head><body>diagnostic marker</body></html>';
 
 const DISCORD_UA = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
 const TELEGRAM_UA = 'TelegramBot (like TwitterBot)';
@@ -99,6 +101,7 @@ const defaultHandlers = [
   http.get('https://www.furaffinity.net/view/141', () => HttpResponse.text(imageBbcodeDescHtml)),
   http.get('https://www.furaffinity.net/view/142', () => HttpResponse.text(imageRichDescHtml)),
   http.get('https://www.furaffinity.net/view/132', () => new HttpResponse(null, { status: 500 })),
+  http.get('https://www.furaffinity.net/view/146', () => HttpResponse.text(unexpectedHtml)),
 
   // Asset requests for images (ranged GET for size + dimensions)
   http.get('https://d.furaffinity.net/art/testartist/123/test.jpg', () =>
@@ -213,6 +216,24 @@ describe('routing', () => {
     const response = await app.inject({ method: 'GET', url: '/' });
     expect(response.statusCode).toBe(302);
     expect(response.headers.location).toContain('firrawoof.github.io');
+  });
+});
+
+describe('unexpected upstream pages', () => {
+  it('saves the full page in a protected diagnostics directory', async () => {
+    const response = await app.inject({ method: 'GET', url: '/view/146', headers: { 'user-agent': DISCORD_UA } });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain('xfuraffinity Error');
+
+    const directory = join(cacheDir, 'unexpected-pages');
+    const files = await readdir(directory);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^submission-146-.*\.html$/);
+
+    const path = join(directory, files[0]);
+    expect(await readFile(path, 'utf-8')).toBe(unexpectedHtml);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 });
 
