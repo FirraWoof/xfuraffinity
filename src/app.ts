@@ -6,6 +6,7 @@ import { fetchSubmissionInfo } from './furaffinity/client.js';
 import { noticeError, recordSubmissionEvent } from './metrics.js';
 import { identifyService } from './requester.js';
 import { handleSubmission } from './submissionHandler.js';
+import { unexpectedPagesDir } from './unexpectedPages.js';
 
 function cacheControl(submissionResult: string | null): string {
   switch (submissionResult) {
@@ -87,10 +88,11 @@ export function buildApp(config: Config): FastifyInstance {
     if (result.meta.error) {
       noticeError(result.meta.error);
       app.log.error({ ...event, err: result.meta.error }, 'request');
-    } else if (result.meta.submissionResult === 'unauthenticated' || result.meta.submissionResult === 'blocked') {
-      noticeError(new Error(`FA ${result.meta.submissionResult} for submission ${id}`));
-      app.log.error(event, 'request');
-    } else if (result.meta.submissionResult === 'serverError') {
+    } else if (
+      result.meta.submissionResult === 'unauthenticated' ||
+      result.meta.submissionResult === 'blocked' ||
+      result.meta.submissionResult === 'serverError'
+    ) {
       app.log.warn(event, 'request');
     } else {
       app.log.info(event, 'request');
@@ -125,7 +127,9 @@ export function buildApp(config: Config): FastifyInstance {
     }
 
     const cached = await getCached(config.cacheDir, id);
-    const result = cached ?? (await fetchSubmissionInfo(id, { a: config.sessionA, b: config.sessionB }));
+    const result =
+      cached ??
+      (await fetchSubmissionInfo(id, { a: config.sessionA, b: config.sessionB }, unexpectedPagesDir(config.cacheDir)));
     if (!cached) await setCached(config.cacheDir, id, result);
 
     if (result.type !== 'image' && result.type !== 'story' && result.type !== 'music') {

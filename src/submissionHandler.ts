@@ -6,8 +6,8 @@ import { generateMusicEmbed, generateMusicTelegramEmbed } from './embedGenerator
 import { generateStoryEmbed, generateStoryTelegramEmbed } from './embedGenerator/storyEmbed.js';
 import { fetchSubmissionInfo } from './furaffinity/client.js';
 import type { ServerErrorDetail } from './furaffinity/submissionInfo.js';
-import { noticeError } from './metrics.js';
 import { classifyRequester } from './requester.js';
+import { unexpectedPagesDir } from './unexpectedPages.js';
 
 export type RequestMeta = {
   requester: 'human' | 'telegram' | 'otherBot';
@@ -34,7 +34,9 @@ export async function handleSubmission(id: number, userAgent: string, config: Co
 
   try {
     const cached = await getCached(config.cacheDir, id);
-    const result = cached ?? (await fetchSubmissionInfo(id, { a: config.sessionA, b: config.sessionB }));
+    const result =
+      cached ??
+      (await fetchSubmissionInfo(id, { a: config.sessionA, b: config.sessionB }, unexpectedPagesDir(config.cacheDir)));
     if (!cached) await setCached(config.cacheDir, id, result);
 
     const meta: RequestMeta = { requester, cached: cached !== null, submissionResult: result.type };
@@ -120,7 +122,6 @@ export async function handleSubmission(id: number, userAgent: string, config: Co
         };
     }
   } catch (err) {
-    noticeError(err);
     return {
       type: 'embed',
       html: generateMessageEmbed(
