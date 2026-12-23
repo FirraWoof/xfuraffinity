@@ -3,21 +3,19 @@
   "name": "xfuraffinity-status-dev",
   "main": "src/statusWorker.ts",
   "compatibility_date": "2026-12-17",
-  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
-  "triggers": { "crons": ["*/5 * * * *"] },
+  "durable_objects": { "bindings": [{ "name": "HEALTH_STATE", "class_name": "HealthState" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HealthState"] }],
   "observability": { "enabled": true, "issues": { "enabled": true } },
   "vars": {
-    "PROBE_ORIGIN": "https://dev.xfuraffinity.net",
     "STATUSPAGE_PUBLISH": "false"
   },
   "env": {
     "production": {
       "name": "xfuraffinity-status-production",
-      "triggers": { "crons": [] },
+      "durable_objects": { "bindings": [{ "name": "HEALTH_STATE", "class_name": "HealthState" }] },
       "vars": {
-        "PROBE_ORIGIN": "https://xfuraffinity.net",
         "STATUSPAGE_PUBLISH": "false",
         "STATUSPAGE_ORIGIN": "https://xfuraffinity.statuspage.io",
         "STATUSPAGE_PAGE_ID": "06g33ycs8qmy",

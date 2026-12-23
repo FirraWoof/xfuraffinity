@@ -27,7 +27,6 @@ assert.equal(browser.headers.get('location'), `https://www.furaffinity.net/view/
 
 const invalid = await request('/oembed');
 assert.equal(invalid.status, 400);
-assert.equal((await request('/_probe/embed')).status, 404);
 
 if (submission) {
   const embed = await request(`/view/${sample}`, { headers: { 'User-Agent': 'Discordbot/2.0' } });

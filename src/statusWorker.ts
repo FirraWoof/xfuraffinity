@@ -1,6 +1,5 @@
 type StatusEnv = {
-  PROBE_ORIGIN: string;
-  EMBED_PROBE_TOKEN?: string;
+  HEALTH_STATE: { getByName(name: string): { fetch(request: Request): Promise<Response> } };
   STATUSPAGE_PUBLISH?: string;
   STATUSPAGE_ORIGIN?: string;
   STATUSPAGE_PAGE_ID?: string;
@@ -8,7 +7,26 @@ type StatusEnv = {
   STATUSPAGE_API_TOKEN?: string;
 };
 
-type ProbeResult = 'healthy' | 'failed' | 'unconfigured';
+type Observation = 'healthy' | 'failed';
+
+type HealthRecord = {
+  outcome: Observation;
+  count: number;
+  lastSeen: number;
+  published?: Observation;
+  lastAttempt?: number;
+};
+
+type HealthObjectState = {
+  storage: {
+    get<T>(key: string): Promise<T | undefined>;
+    put<T>(key: string, value: T): Promise<void>;
+  };
+  blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
+};
+
+const OBSERVATION_WINDOW_MS = 5 * 60 * 1000;
+const RETRY_INTERVAL_MS = 60 * 1000;
 
 type StatuspageSummary = {
   components: { id: string; status: string }[];
@@ -16,26 +34,13 @@ type StatuspageSummary = {
   scheduled_maintenances: { status: string }[];
 };
 
-async function probeEmbed(origin: string, token: string): Promise<ProbeResult> {
-  try {
-    const response = await fetch(new URL('/_probe/embed', origin), {
-      headers: { Authorization: `Bearer ${token}` },
-      redirect: 'manual',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (response.status === 404 || response.status === 503) {
-      await response.body?.cancel();
-      return 'unconfigured';
-    }
-    const body = (await response.json().catch(() => null)) as { status?: string } | null;
-    return response.ok && body?.status === 'ok' ? 'healthy' : 'failed';
-  } catch {
-    return 'failed';
-  }
+async function readObservation(request: Request): Promise<Observation | null> {
+  if (request.method !== 'POST' || new URL(request.url).pathname !== '/observations') return null;
+  const value = await request.text();
+  return value === 'healthy' || value === 'failed' ? value : null;
 }
 
-async function publishStatus(env: StatusEnv, healthy: boolean): Promise<void> {
+async function publishStatus(env: StatusEnv, outcome: Observation): Promise<boolean> {
   const { STATUSPAGE_ORIGIN: origin, STATUSPAGE_PAGE_ID: pageId, STATUSPAGE_COMPONENT_ID: id } = env;
   if (!origin || !pageId || !id || !env.STATUSPAGE_API_TOKEN) throw new Error('Statuspage credentials are missing');
 
@@ -50,12 +55,13 @@ async function publishStatus(env: StatusEnv, healthy: boolean): Promise<void> {
   if (!component) throw new Error('Statuspage component was not found');
 
   // Leave incident and maintenance updates to the operator while they are active.
-  if (summary.incidents.some((incident) => !['resolved', 'postmortem'].includes(incident.status))) return;
-  if (summary.scheduled_maintenances.some(({ status }) => ['in_progress', 'verifying'].includes(status))) return;
+  if (summary.incidents.some((incident) => !['resolved', 'postmortem'].includes(incident.status))) return false;
+  if (summary.scheduled_maintenances.some(({ status }) => ['in_progress', 'verifying'].includes(status))) return false;
 
-  const status = healthy ? 'operational' : 'partial_outage';
-  const previous = healthy ? 'partial_outage' : 'operational';
-  if (component.status !== previous) return;
+  const status = outcome === 'healthy' ? 'operational' : 'partial_outage';
+  const previous = outcome === 'healthy' ? 'partial_outage' : 'operational';
+  if (component.status === status) return true;
+  if (component.status !== previous) return false;
 
   const updated = await fetch(
     `https://api.statuspage.io/v1/pages/${encodeURIComponent(pageId)}/components/${encodeURIComponent(id)}`,
@@ -70,20 +76,57 @@ async function publishStatus(env: StatusEnv, healthy: boolean): Promise<void> {
   await updated.body?.cancel();
   if (!updated.ok) throw new Error(`Statuspage update returned HTTP ${updated.status}`);
   console.info({ event: 'StatuspageUpdate', status });
+  return true;
+}
+
+export class HealthState {
+  constructor(
+    private readonly state: HealthObjectState,
+    private readonly env: StatusEnv,
+  ) {}
+
+  async fetch(request: Request): Promise<Response> {
+    const outcome = await readObservation(request);
+    if (!outcome) return new Response(null, { status: 400 });
+    await this.state.blockConcurrencyWhile(async () => {
+      const { storage } = this.state;
+      const now = Date.now();
+      const previous = await storage.get<HealthRecord>('health');
+      const consecutive = previous?.outcome === outcome && now - previous.lastSeen <= OBSERVATION_WINDOW_MS;
+      const record: HealthRecord = {
+        ...previous,
+        outcome,
+        count: consecutive ? Math.min(2, previous.count + 1) : 1,
+        lastSeen: now,
+      };
+      const recentlyAttempted = record.lastAttempt !== undefined && now - record.lastAttempt < RETRY_INTERVAL_MS;
+      if (
+        this.env.STATUSPAGE_PUBLISH === 'true' &&
+        record.count === 2 &&
+        record.published !== outcome &&
+        !recentlyAttempted
+      ) {
+        record.lastAttempt = now;
+        await storage.put('health', record);
+        try {
+          if (await publishStatus(this.env, outcome)) record.published = outcome;
+        } catch (error) {
+          console.error('Could not update Statuspage', error);
+          return;
+        }
+      }
+      await storage.put('health', record);
+    });
+    return new Response(null, { status: 204 });
+  }
 }
 
 export default {
-  async scheduled(_controller: unknown, env: StatusEnv): Promise<void> {
-    const token = env.EMBED_PROBE_TOKEN;
-    if (!token) throw new Error('Embed probe credentials are missing');
-
-    const first = await probeEmbed(env.PROBE_ORIGIN, token);
-    const outcome = first === 'failed' ? await probeEmbed(env.PROBE_ORIGIN, token) : first;
+  async fetch(request: Request, env: StatusEnv): Promise<Response> {
+    const outcome = await readObservation(request);
+    if (!outcome) return new Response(null, { status: 400 });
     const publishing = env.STATUSPAGE_PUBLISH === 'true';
-    const event = { event: 'EmbedHealthCheck', outcome, publishing };
-    if (outcome === 'healthy') console.info(event);
-    else console.error(event);
-
-    if (publishing && outcome !== 'unconfigured') await publishStatus(env, outcome === 'healthy');
+    console.info({ event: 'StatusObservation', outcome, publishing });
+    return env.HEALTH_STATE.getByName('statuspage').fetch(new Request(request.url, { method: 'POST', body: outcome }));
   },
 };

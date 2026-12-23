@@ -6,6 +6,12 @@ import type { AudioContentType, ContentType, SubmissionResult } from './submissi
 export type Session = { a: string; b: string };
 export type SaveUnexpectedPage = (id: number, html: string) => Promise<string>;
 
+export class FurAffinityConnectionError extends Error {
+  constructor(cause: unknown) {
+    super('Could not reach FurAffinity', { cause });
+  }
+}
+
 const BASE_URL = 'https://www.furaffinity.net';
 const MEDIA_ORIGIN = 'https://d.furaffinity.net';
 
@@ -29,7 +35,9 @@ export async function fetchSubmissionInfo(
   const submissionUrl = `${BASE_URL}/view/${id}`;
   const cookieHeader = `a=${session.a}; b=${session.b}`;
 
-  const response = await fetchWithSession(submissionUrl, BASE_URL, cookieHeader);
+  const response = await fetchWithSession(submissionUrl, BASE_URL, cookieHeader).catch((error) => {
+    throw new FurAffinityConnectionError(error);
+  });
 
   if (response.status >= 500) {
     return {

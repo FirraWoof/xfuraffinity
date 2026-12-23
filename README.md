@@ -11,7 +11,7 @@ the Docker app. It caches parsed submissions for up to seven days in each Cloudf
 request events in Workers Logs.
 
 For local development, set `SESSION_A` and `SESSION_B` in the ignored `.dev.vars` file and run
-`pnpm exec wrangler dev --var PUBLIC_URL:http://localhost:8787`.
+`pnpm exec wrangler dev --config wrangler.jsonc --config wrangler.status.jsonc --var PUBLIC_URL:http://localhost:8787`.
 
 Check `/health` and `/oembed?id=<submission-id>` in a browser. Open `/view/<submission-id>` for the normal
 FurAffinity redirect, or request that URL with a bot user agent to inspect the embed HTML.

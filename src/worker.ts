@@ -1,18 +1,26 @@
 import { unexpectedErrorEmbed } from './embedGenerator/messageEmbed.js';
-import { fetchSubmissionInfo } from './furaffinity/client.js';
+import { FurAffinityConnectionError } from './furaffinity/client.js';
 import type { SubmissionResult } from './furaffinity/submissionInfo.js';
 import { getOEmbed } from './oembed.js';
 import { identifyService } from './requester.js';
 import { handleSubmission, invalidSubmissionEmbed, submissionCacheControl } from './submissionHandler.js';
-import { createSubmissionSource, SUBMISSION_CACHE_TTL_SECONDS, type SubmissionCache } from './submissionSource.js';
+import {
+  createSubmissionSource,
+  SUBMISSION_CACHE_TTL_SECONDS,
+  type SubmissionCache,
+  type SubmissionSource,
+} from './submissionSource.js';
 
 type WorkerEnv = {
   SESSION_A?: string;
   SESSION_B?: string;
   PUBLIC_URL?: string;
-  EMBED_PROBE_TOKEN?: string;
-  EMBED_PROBE_SUBMISSION?: string;
+  STATUS?: { fetch(request: Request): Promise<Response> };
 };
+
+type WorkerContext = { waitUntil(promise: Promise<unknown>): void };
+const UPSTREAM_FAILURES = new Set(['blocked', 'unauthenticated', 'serverError', 'temporarilyOffline']);
+const EMBEDDABLE = new Set(['image', 'story', 'music']);
 
 function edgeCache(origin: string): SubmissionCache {
   let cache: Promise<Cache> | undefined;
@@ -47,40 +55,50 @@ function embedResponse(html: string, cacheControl = 'no-store'): Response {
   });
 }
 
-async function checkEmbed(request: Request, env: WorkerEnv): Promise<Response> {
-  const headers = { 'Cache-Control': 'no-store' };
-  if (!env.EMBED_PROBE_TOKEN || request.headers.get('Authorization') !== `Bearer ${env.EMBED_PROBE_TOKEN}`) {
-    return new Response(null, { status: 404, headers });
-  }
+function observeSubmissions(read: SubmissionSource, status: WorkerEnv['STATUS'], ctx: WorkerContext): SubmissionSource {
+  if (!status) return read;
 
-  const id = Number(env.EMBED_PROBE_SUBMISSION);
-  if (!env.SESSION_A || !env.SESSION_B || !Number.isSafeInteger(id) || id <= 0) {
-    return Response.json({ status: 'unconfigured' }, { status: 503, headers });
-  }
+  const report = (outcome: 'healthy' | 'failed', reason: string) => {
+    const event = { event: 'FurAffinityObservation', outcome, reason };
+    if (outcome === 'failed') console.warn(event);
+    else console.info(event);
+    const notification = new Request('https://status.internal/observations', {
+      method: 'POST',
+      body: outcome,
+    });
+    ctx.waitUntil(
+      status
+        .fetch(notification)
+        .then(async (response) => {
+          await response.body?.cancel();
+          if (!response.ok) throw new Error(`Status Worker returned HTTP ${response.status}`);
+        })
+        .catch((error: unknown) => console.error('Could not record FurAffinity observation', error)),
+    );
+  };
 
-  try {
-    const result = await fetchSubmissionInfo(id, { a: env.SESSION_A, b: env.SESSION_B });
-    const healthy =
-      result.type === 'image' &&
-      result.info.contentType.startsWith('image/') &&
-      result.info.width !== null &&
-      result.info.height !== null;
-    if (healthy) return Response.json({ status: 'ok' }, { headers });
-
-    return Response.json({ status: 'failed', outcome: result.type }, { status: 502, headers });
-  } catch (error) {
-    console.error('Embed probe failed', error);
-    return Response.json({ status: 'failed', outcome: 'error' }, { status: 502, headers });
-  }
+  return async (id) => {
+    try {
+      const submission = await read(id);
+      if (!submission.cached) {
+        const type = submission.result.type;
+        if (UPSTREAM_FAILURES.has(type)) report('failed', type);
+        else if (EMBEDDABLE.has(type)) report('healthy', type);
+      }
+      return submission;
+    } catch (error) {
+      if (error instanceof FurAffinityConnectionError) report('failed', 'connectionError');
+      throw error;
+    }
+  };
 }
 
-async function handleRequest(request: Request, env: WorkerEnv): Promise<Response> {
+async function handleRequest(request: Request, env: WorkerEnv, ctx: WorkerContext): Promise<Response> {
   const url = new URL(request.url);
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return notFound(request, url);
   }
   if (url.pathname === '/') return Response.redirect('https://firrawoof.github.io/xfuraffinity/');
-  if (url.pathname === '/_probe/embed' && request.method === 'GET') return checkEmbed(request, env);
 
   const viewRoute = /^\/(?:view|full)\/([^/]+)\/?$/.exec(url.pathname);
   if (!viewRoute && url.pathname !== '/oembed' && url.pathname !== '/health') {
@@ -92,7 +110,8 @@ async function handleRequest(request: Request, env: WorkerEnv): Promise<Response
   if (url.pathname === '/health') return Response.json({ status: 'ok' });
 
   const publicUrl = env.PUBLIC_URL ?? url.origin;
-  const getSubmission = createSubmissionSource({ a: env.SESSION_A, b: env.SESSION_B }, edgeCache(url.origin));
+  const source = createSubmissionSource({ a: env.SESSION_A, b: env.SESSION_B }, edgeCache(url.origin));
+  const getSubmission = observeSubmissions(source, env.STATUS, ctx);
 
   if (!viewRoute) {
     const { status, body } = await getOEmbed(url.searchParams.get('id') ?? undefined, getSubmission);
@@ -124,7 +143,7 @@ async function handleRequest(request: Request, env: WorkerEnv): Promise<Response
   };
   if (meta.error) {
     console.error(event, meta.error);
-  } else if (['blocked', 'unauthenticated', 'serverError', 'temporarilyOffline'].includes(meta.submissionResult)) {
+  } else if (UPSTREAM_FAILURES.has(meta.submissionResult)) {
     console.warn(event);
   } else {
     console.info(event);
@@ -148,10 +167,10 @@ function notFound(request: Request, url: URL): Response {
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv, ctx: WorkerContext): Promise<Response> {
     let response: Response;
     try {
-      response = await handleRequest(request, env);
+      response = await handleRequest(request, env, ctx);
     } catch (error) {
       console.error('Unexpected request error', error);
       response = embedResponse(unexpectedErrorEmbed());

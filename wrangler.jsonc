@@ -6,18 +6,14 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
-  "vars": {
-    "PUBLIC_URL": "https://dev.xfuraffinity.net",
-    "EMBED_PROBE_SUBMISSION": "61378430"
-  },
+  "vars": { "PUBLIC_URL": "https://dev.xfuraffinity.net" },
+  "services": [{ "binding": "STATUS", "service": "xfuraffinity-status-dev" }],
   "observability": { "enabled": true, "issues": { "enabled": true } },
   "env": {
     "production": {
       "name": "xfuraffinity-production",
-      "vars": {
-        "PUBLIC_URL": "https://xfuraffinity.net",
-        "EMBED_PROBE_SUBMISSION": "61378430"
-      }
+      "vars": { "PUBLIC_URL": "https://xfuraffinity.net" },
+      "services": [{ "binding": "STATUS", "service": "xfuraffinity-status-production" }]
     }
   }
 }
