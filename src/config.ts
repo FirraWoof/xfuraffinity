@@ -20,6 +20,6 @@ export function loadConfig(): Config {
     sessionB,
     port: parseInt(process.env.PORT ?? '3000', 10),
     cacheDir: process.env.CACHE_DIR ?? './cache',
-    publicUrl: process.env.PUBLIC_URL ?? '',
+    publicUrl: process.env.PUBLIC_URL ?? 'https://xfuraffinity.net',
   };
 }

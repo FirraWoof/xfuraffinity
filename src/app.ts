@@ -3,6 +3,7 @@ import { getCached, setCached } from './cache.js';
 import type { Config } from './config.js';
 import { generateMessageEmbed } from './embedGenerator/messageEmbed.js';
 import { fetchSubmissionInfo } from './furaffinity/client.js';
+import { escapeHtml } from './html.js';
 import { noticeError, recordSubmissionEvent } from './metrics.js';
 import { identifyService } from './requester.js';
 import { handleSubmission } from './submissionHandler.js';
@@ -137,14 +138,42 @@ export function buildApp(config: Config): FastifyInstance {
       return;
     }
 
-    reply.type('application/json+oembed').send({
+    const oEmbed = {
       version: '1.0',
-      type: result.type === 'image' ? 'photo' : 'link',
+      title: result.info.title,
       author_name: result.info.artistName,
       author_url: result.info.artistUrl,
       provider_name: 'FurAffinity',
       provider_url: 'https://www.furaffinity.net',
-    });
+    };
+
+    if (result.type === 'image' && result.info.contentType === 'video/mp4') {
+      const width = result.info.width ?? 640;
+      const height = result.info.height ?? 360;
+      const videoUrl = escapeHtml(result.info.imageUrl);
+      const posterUrl = escapeHtml(result.info.thumbnailUrl);
+      reply.type('application/json').send({
+        ...oEmbed,
+        type: 'video',
+        html: `<video controls="controls" width="${width}" height="${height}" poster="${posterUrl}"><source src="${videoUrl}" type="video/mp4" /></video>`,
+        width,
+        height,
+      });
+      return;
+    }
+
+    if (result.type === 'image' && result.info.width !== null && result.info.height !== null) {
+      reply.type('application/json').send({
+        ...oEmbed,
+        type: 'photo',
+        url: result.info.imageUrl,
+        width: result.info.width,
+        height: result.info.height,
+      });
+      return;
+    }
+
+    reply.type('application/json').send({ ...oEmbed, type: 'link' });
   });
 
   return app;
