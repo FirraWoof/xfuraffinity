@@ -32,6 +32,11 @@ const blockedHtml = fixture('blocked.html');
 const offlineHtml = fixture('offline.html');
 const imageBbcodeDescHtml = fixture('image-bbcode-desc.html');
 const imageRichDescHtml = fixture('image-rich-desc.html');
+const videoHtml = imageHtml
+  .replaceAll('view/123', 'view/147')
+  .replace('Test Image', 'Test Video')
+  .replaceAll('123@400-thumb.jpg', '147@400-thumb.jpg')
+  .replaceAll('/art/testartist/123/test.jpg', '/art/testartist/147/test.mp4');
 const unexpectedHtml =
   '<!doctype html><html><head><title>Unexpected upstream page</title></head><body>diagnostic marker</body></html>';
 
@@ -65,6 +70,14 @@ function pngHeader(width: number, height: number): Buffer {
   buf.write('IHDR', 12, 'ascii');
   buf.writeUInt32BE(width, 16);
   buf.writeUInt32BE(height, 20);
+  return buf;
+}
+
+function mp4Header(): Buffer {
+  const buf = Buffer.alloc(16);
+  buf.writeUInt32BE(16, 0);
+  buf.write('ftyp', 4, 'ascii');
+  buf.write('isom', 8, 'ascii');
   return buf;
 }
 
@@ -102,6 +115,7 @@ const defaultHandlers = [
   http.get('https://www.furaffinity.net/view/142', () => HttpResponse.text(imageRichDescHtml)),
   http.get('https://www.furaffinity.net/view/132', () => new HttpResponse(null, { status: 500 })),
   http.get('https://www.furaffinity.net/view/146', () => HttpResponse.text(unexpectedHtml)),
+  http.get('https://www.furaffinity.net/view/147', () => HttpResponse.text(videoHtml)),
 
   // Asset requests for images (ranged GET for size + dimensions)
   http.get('https://d.furaffinity.net/art/testartist/123/test.jpg', () =>
@@ -124,6 +138,9 @@ const defaultHandlers = [
   ),
   http.get('https://d.furaffinity.net/art/testartist/141/test.jpg', () =>
     imageResponse('image/jpeg', 1048576, jpegHeader(1200, 800)),
+  ),
+  http.get('https://d.furaffinity.net/art/testartist/147/test.mp4', () =>
+    imageResponse('video/mp4', 1048576, mp4Header()),
   ),
   http.head(
     'https://d.furaffinity.net/art/testartist/142/test.jpg',
@@ -585,11 +602,51 @@ describe('/oembed', () => {
   it('returns oEmbed JSON for image submission', async () => {
     const response = await app.inject({ method: 'GET', url: '/oembed?id=123' });
     expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toMatch(/^application\/json(?:;|$)/);
     const json = response.json();
-    expect(json.version).toBe('1.0');
-    expect(json.type).toBe('photo');
-    expect(json.author_name).toBe('TestArtist');
-    expect(json.provider_name).toBe('FurAffinity');
+    expect(json).toEqual({
+      version: '1.0',
+      type: 'photo',
+      title: 'Test Image',
+      url: 'https://d.furaffinity.net/art/testartist/123/test.jpg',
+      width: 1200,
+      height: 800,
+      author_name: 'TestArtist',
+      author_url: 'https://www.furaffinity.net/user/testartist/',
+      provider_name: 'FurAffinity',
+      provider_url: 'https://www.furaffinity.net',
+    });
+  });
+
+  it('returns link metadata for non-photo submissions', async () => {
+    const response = await app.inject({ method: 'GET', url: '/oembed?id=126' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      version: '1.0',
+      type: 'link',
+      title: 'Test Story',
+      author_name: 'TestArtist',
+      author_url: 'https://www.furaffinity.net/user/testartist/',
+      provider_name: 'FurAffinity',
+      provider_url: 'https://www.furaffinity.net',
+    });
+  });
+
+  it('returns playable oEmbed metadata for video submissions', async () => {
+    const response = await app.inject({ method: 'GET', url: '/oembed?id=147' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      version: '1.0',
+      type: 'video',
+      title: 'Test Video',
+      html: '<video controls="controls" width="640" height="360" poster="https://t.furaffinity.net/147@400-thumb.jpg"><source src="https://d.furaffinity.net/art/testartist/147/test.mp4" type="video/mp4" /></video>',
+      width: 640,
+      height: 360,
+      author_name: 'TestArtist',
+      author_url: 'https://www.furaffinity.net/user/testartist/',
+      provider_name: 'FurAffinity',
+      provider_url: 'https://www.furaffinity.net',
+    });
   });
 
   it('returns 404 for non-embeddable type (flash)', async () => {
