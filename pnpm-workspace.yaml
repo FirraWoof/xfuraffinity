@@ -6,3 +6,4 @@ allowBuilds:
   msw: true
   protobufjs: true
   simple-git-hooks: true
+  workerd: true

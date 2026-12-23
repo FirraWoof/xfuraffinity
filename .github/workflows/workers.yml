@@ -1,0 +1,73 @@
+name: Deploy Cloudflare Workers
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "scripts/smoke-worker.mjs"
+      - "wrangler*.jsonc"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/workers.yml"
+  workflow_dispatch:
+    inputs:
+      publish_production:
+        description: Deploy this revision to the production Workers after the preview passes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-workers
+
+env:
+  CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+  WRANGLER_SEND_METRICS: "false"
+  WORKER_VERSION: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g pnpm@11.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Deploy preview versions
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          pnpm exec wrangler versions upload --env "" --tag "$WORKER_VERSION"
+          pnpm exec wrangler versions deploy --env "" --version-tag "$WORKER_VERSION" --yes
+          pnpm exec wrangler versions upload --config wrangler.status.jsonc --env "" --tag "$WORKER_VERSION"
+          pnpm exec wrangler versions deploy --config wrangler.status.jsonc --env "" --version-tag "$WORKER_VERSION" --yes
+      - name: Verify the preview deployment
+        run: node scripts/smoke-worker.mjs https://dev.xfuraffinity.net 61378430
+
+  production:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_production
+    needs: preview
+    environment: cloudflare-production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g pnpm@11.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Deploy production versions
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          pnpm exec wrangler versions upload --env production --tag "$WORKER_VERSION"
+          pnpm exec wrangler versions deploy --env production --version-tag "$WORKER_VERSION" --yes
+          pnpm exec wrangler versions upload --config wrangler.status.jsonc --env production --tag "$WORKER_VERSION"
+          pnpm exec wrangler versions deploy --config wrangler.status.jsonc --env production --version-tag "$WORKER_VERSION" --yes

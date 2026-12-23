@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   ci:
     runs-on: ubuntu-latest
@@ -15,10 +18,10 @@ jobs:
           node-version: 22
 
       - name: Install pnpm
-        run: npm install -g pnpm@latest-11
+        run: npm install -g pnpm@11.1.1
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Lint and format check
         run: pnpm exec biome ci src
@@ -28,3 +31,22 @@ jobs:
 
       - name: Run tests
         run: pnpm test
+
+      - name: Build Worker bundles
+        run: |
+          pnpm exec wrangler versions upload --env "" --dry-run
+          pnpm exec wrangler versions upload --dry-run --env production
+          pnpm exec wrangler versions upload --env "" --dry-run --config wrangler.status.jsonc
+          pnpm exec wrangler versions upload --dry-run --config wrangler.status.jsonc --env production
+
+      - name: Smoke test the Worker runtime
+        env:
+          CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false"
+        run: |
+          pnpm exec wrangler dev --ip 127.0.0.1 --port 8787 --var SESSION_A:test --var SESSION_B:test > "$RUNNER_TEMP/worker.log" 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+          if ! node scripts/smoke-worker.mjs http://127.0.0.1:8787; then
+            cat "$RUNNER_TEMP/worker.log"
+            exit 1
+          fi

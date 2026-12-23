@@ -1,13 +1,10 @@
-import { getCached, setCached } from './cache.js';
-import type { Config } from './config.js';
 import { generateImageEmbed, generateImageTelegramEmbed } from './embedGenerator/imageEmbed.js';
-import { generateMessageEmbed } from './embedGenerator/messageEmbed.js';
+import { generateMessageEmbed, unexpectedErrorEmbed } from './embedGenerator/messageEmbed.js';
 import { generateMusicEmbed, generateMusicTelegramEmbed } from './embedGenerator/musicEmbed.js';
 import { generateStoryEmbed, generateStoryTelegramEmbed } from './embedGenerator/storyEmbed.js';
-import { fetchSubmissionInfo } from './furaffinity/client.js';
 import type { ServerErrorDetail } from './furaffinity/submissionInfo.js';
 import { classifyRequester } from './requester.js';
-import { unexpectedPagesDir } from './unexpectedPages.js';
+import type { SubmissionSource } from './submissionSource.js';
 
 export type RequestMeta = {
   requester: 'human' | 'telegram' | 'otherBot';
@@ -21,7 +18,33 @@ export type HandlerResult =
   | { type: 'redirect'; url: string; meta: RequestMeta }
   | { type: 'embed'; html: string; meta: RequestMeta };
 
-export async function handleSubmission(id: number, userAgent: string, config: Config): Promise<HandlerResult> {
+export function submissionCacheControl(submissionResult: string): string {
+  switch (submissionResult) {
+    case 'image':
+    case 'story':
+    case 'music':
+    case 'flash':
+    case 'notFound':
+      return 'public, max-age=86400';
+    case 'serverError':
+    case 'unauthenticated':
+    case 'blocked':
+      return 'public, max-age=60';
+    default:
+      return 'no-store';
+  }
+}
+
+export function invalidSubmissionEmbed(): string {
+  return generateMessageEmbed('User Error', 'Please use a valid submission URL to generate an embed.');
+}
+
+export async function handleSubmission(
+  id: number,
+  userAgent: string,
+  publicUrl: string,
+  getSubmission: SubmissionSource,
+): Promise<HandlerResult> {
   const requester = classifyRequester(userAgent);
 
   if (requester === 'human') {
@@ -33,17 +56,12 @@ export async function handleSubmission(id: number, userAgent: string, config: Co
   }
 
   try {
-    const cached = await getCached(config.cacheDir, id);
-    const result =
-      cached ??
-      (await fetchSubmissionInfo(id, { a: config.sessionA, b: config.sessionB }, unexpectedPagesDir(config.cacheDir)));
-    if (!cached) await setCached(config.cacheDir, id, result);
-
-    const meta: RequestMeta = { requester, cached: cached !== null, submissionResult: result.type };
+    const { result, cached } = await getSubmission(id);
+    const meta: RequestMeta = { requester, cached, submissionResult: result.type };
+    const oEmbedUrl = publicUrl ? `${publicUrl}/oembed?id=${id}` : undefined;
 
     switch (result.type) {
       case 'image': {
-        const oEmbedUrl = config.publicUrl ? `${config.publicUrl}/oembed?id=${id}` : undefined;
         const html =
           requester === 'telegram'
             ? generateImageTelegramEmbed(result.info)
@@ -51,7 +69,6 @@ export async function handleSubmission(id: number, userAgent: string, config: Co
         return { type: 'embed', html, meta };
       }
       case 'story': {
-        const oEmbedUrl = config.publicUrl ? `${config.publicUrl}/oembed?id=${id}` : undefined;
         const html =
           requester === 'telegram'
             ? generateStoryTelegramEmbed(result.info)
@@ -59,7 +76,6 @@ export async function handleSubmission(id: number, userAgent: string, config: Co
         return { type: 'embed', html, meta };
       }
       case 'music': {
-        const oEmbedUrl = config.publicUrl ? `${config.publicUrl}/oembed?id=${id}` : undefined;
         const html =
           requester === 'telegram'
             ? generateMusicTelegramEmbed(result.info)
@@ -124,10 +140,7 @@ export async function handleSubmission(id: number, userAgent: string, config: Co
   } catch (err) {
     return {
       type: 'embed',
-      html: generateMessageEmbed(
-        'xfuraffinity Error',
-        'An unexpected error occurred. Please report this at github.com/FirraWoof/xfuraffinity',
-      ),
+      html: unexpectedErrorEmbed('xfuraffinity Error'),
       meta: { requester, cached: null, submissionResult: 'error', error: err },
     };
   }

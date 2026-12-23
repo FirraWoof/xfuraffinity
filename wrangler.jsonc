@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "xfuraffinity-dev",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "PUBLIC_URL": "https://dev.xfuraffinity.net",
+    "EMBED_PROBE_SUBMISSION": "61378430"
+  },
+  "observability": { "enabled": true, "issues": { "enabled": true } },
+  "env": {
+    "production": {
+      "name": "xfuraffinity-production",
+      "vars": {
+        "PUBLIC_URL": "https://xfuraffinity.net",
+        "EMBED_PROBE_SUBMISSION": "61378430"
+      }
+    }
+  }
+}

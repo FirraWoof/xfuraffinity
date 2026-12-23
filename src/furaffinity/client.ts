@@ -1,12 +1,13 @@
-import { saveUnexpectedPage } from '../unexpectedPages.js';
 import { guessContentType, sniffContentType } from './contentType.js';
 import { parseImageDimensions } from './imageDimensions.js';
 import { parseSubmissionPage, type SubmissionPageResult } from './submission.js';
 import type { AudioContentType, ContentType, SubmissionResult } from './submissionInfo.js';
 
 export type Session = { a: string; b: string };
+export type SaveUnexpectedPage = (id: number, html: string) => Promise<string>;
 
 const BASE_URL = 'https://www.furaffinity.net';
+const MEDIA_ORIGIN = 'https://d.furaffinity.net';
 
 const BROWSER_HEADERS = {
   'User-Agent':
@@ -23,14 +24,12 @@ const BROWSER_HEADERS = {
 export async function fetchSubmissionInfo(
   id: number,
   session: Session,
-  unexpectedPageDirectory: string,
+  saveUnexpectedPage?: SaveUnexpectedPage,
 ): Promise<SubmissionResult> {
   const submissionUrl = `${BASE_URL}/view/${id}`;
   const cookieHeader = `a=${session.a}; b=${session.b}`;
 
-  const response = await fetch(submissionUrl, {
-    headers: { ...BROWSER_HEADERS, Cookie: cookieHeader },
-  });
+  const response = await fetchWithSession(submissionUrl, BASE_URL, cookieHeader);
 
   if (response.status >= 500) {
     return {
@@ -50,12 +49,14 @@ export async function fetchSubmissionInfo(
     result = parseSubmissionPage(html);
   } catch (err) {
     const parseError = err instanceof Error ? err : new Error(String(err));
-    try {
-      Object.assign(parseError, { unexpectedPagePath: await saveUnexpectedPage(unexpectedPageDirectory, id, html) });
-    } catch (saveErr) {
-      Object.assign(parseError, {
-        unexpectedPageSaveError: saveErr instanceof Error ? saveErr.message : String(saveErr),
-      });
+    if (saveUnexpectedPage) {
+      try {
+        Object.assign(parseError, { unexpectedPagePath: await saveUnexpectedPage(id, html) });
+      } catch (saveErr) {
+        Object.assign(parseError, {
+          unexpectedPageSaveError: saveErr instanceof Error ? saveErr.message : String(saveErr),
+        });
+      }
     }
     throw parseError;
   }
@@ -80,12 +81,29 @@ export async function fetchSubmissionInfo(
 
 const IMAGE_HEADER_BYTES = 65536;
 
+async function fetchWithSession(url: string, origin: string, cookie: string, extraHeaders?: Record<string, string>) {
+  const headers = { ...BROWSER_HEADERS, ...extraHeaders };
+  const options = { cache: 'no-store', signal: AbortSignal.timeout(10_000) } as const;
+  let target = new URL(url);
+  for (let redirects = 0; redirects <= 20; redirects++) {
+    if (target.origin !== origin) return fetch(target, { ...options, headers });
+
+    // Workers can forward a Cookie header across origins when following redirects automatically.
+    const response = await fetch(target, { ...options, headers: { ...headers, Cookie: cookie }, redirect: 'manual' });
+    const location = response.headers.get('location');
+    if (!location || ![301, 302, 303, 307, 308].includes(response.status)) return response;
+    await response.body?.cancel();
+    target = new URL(location, target);
+  }
+  throw new Error('Too many redirects from FurAffinity');
+}
+
 async function fetchImageMeta(
   imageUrl: string,
   cookieHeader: string,
 ): Promise<{ sizeBytes: number | null; contentType: ContentType; width: number | null; height: number | null }> {
-  const response = await fetch(imageUrl, {
-    headers: { ...BROWSER_HEADERS, Cookie: cookieHeader, Range: `bytes=0-${IMAGE_HEADER_BYTES - 1}` },
+  const response = await fetchWithSession(imageUrl, MEDIA_ORIGIN, cookieHeader, {
+    Range: `bytes=0-${IMAGE_HEADER_BYTES - 1}`,
   });
 
   const sizeBytes = parseImageSize(response);
