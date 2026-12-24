@@ -16,7 +16,7 @@
       "name": "xfuraffinity-status-production",
       "durable_objects": { "bindings": [{ "name": "HEALTH_STATE", "class_name": "HealthState" }] },
       "vars": {
-        "STATUSPAGE_PUBLISH": "false",
+        "STATUSPAGE_PUBLISH": "true",
         "STATUSPAGE_ORIGIN": "https://xfuraffinity.statuspage.io",
         "STATUSPAGE_PAGE_ID": "06g33ycs8qmy",
         "STATUSPAGE_COMPONENT_ID": "cybnrxbs2cdy"
