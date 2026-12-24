@@ -50,6 +50,10 @@ export type MusicInfo = {
   audioSizeBytes: number;
 };
 
+export type ExternalInfo = Pick<SubmissionInfo, 'url' | 'title' | 'description' | 'artistName' | 'artistUrl'> & {
+  thumbnail: { url: string; contentType: 'image/jpeg' | 'image/png' | 'image/gif' } | null;
+};
+
 export type ServerErrorDetail = {
   status: number;
   statusText: string;
@@ -61,6 +65,7 @@ export type SubmissionResult =
   | { type: 'image'; info: SubmissionInfo }
   | { type: 'story'; info: StoryInfo }
   | { type: 'music'; info: MusicInfo }
+  | { type: 'external'; info: ExternalInfo }
   | { type: 'flash' }
   | { type: 'notFound' }
   | { type: 'serverError'; detail: ServerErrorDetail }

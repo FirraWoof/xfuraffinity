@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { stripBbcode } from './bbcode.js';
 import { cleanDescriptionHtml, plainToHtml } from './description.js';
-import type { SubmissionInfo } from './submissionInfo.js';
+import type { ExternalInfo, SubmissionInfo } from './submissionInfo.js';
 
 type SubmissionPageInfo = Omit<SubmissionInfo, 'sizeBytes' | 'contentType' | 'width' | 'height'>;
 type CommonPageInfo = Omit<SubmissionPageInfo, 'imageUrl'>;
@@ -12,6 +12,7 @@ export type SubmissionPageResult =
   | { type: 'image'; info: SubmissionPageInfo }
   | { type: 'story'; info: StoryPageInfo }
   | { type: 'music'; info: MusicPageInfo }
+  | { type: 'external'; info: ExternalInfo }
   | { type: 'flash' }
   | { type: 'notFound' }
   | { type: 'unauthenticated' }
@@ -26,6 +27,16 @@ const ACCOUNT_DISABLED_TITLE = 'account disabled';
 const FA_OFFLINE_TITLE = 'temporarily offline';
 const CLOUDFLARE_JS_REQUIRED_TEXT = 'enable javascript and cookies to continue';
 const CLOUDFLARE_CHECKING_TEXT = 'checking your browser';
+
+function externalThumbnail(src: string | undefined, contentType: string | undefined): ExternalInfo['thumbnail'] {
+  if (!src || !URL.canParse(src, 'https://www.furaffinity.net')) return null;
+  if (contentType !== 'image/jpeg' && contentType !== 'image/png' && contentType !== 'image/gif') return null;
+
+  const url = new URL(src, 'https://www.furaffinity.net');
+  if (url.origin !== 'https://t.furaffinity.net' && url.origin !== 'https://d.furaffinity.net') return null;
+  if (url.pathname === '/' || url.username || url.password) return null;
+  return { url: url.href, contentType };
+}
 
 export function parseSubmissionPage(html: string): SubmissionPageResult {
   const $ = cheerio.load(html);
@@ -66,6 +77,43 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
   const url = $('meta[property*="og:url"]').attr('content');
   const title = $('meta[property*="og:title"]').attr('content');
   const rawDescription = $('meta[property*="og:description"]').attr('content');
+  const newArtistLink = $('.submission-description-artist .c-usernameBlockSimple a[href^="/user/"]').first();
+  const artistLink = newArtistLink.length ? newArtistLink : $('.submission-id-sub-container a[href^="/user/"]').first(); // fallback old layout
+  const artistName = artistLink.text().trim();
+  const artistHref = artistLink.attr('href');
+  const script = $('script[data-content-type]').first();
+  const faContentType = script.attr('data-content-type');
+  const thumbnailSrc = $('#submissionImg').attr('data-preview-src');
+
+  if (
+    !url ||
+    !title ||
+    rawDescription === undefined ||
+    (!thumbnailSrc && faContentType !== 'embed') ||
+    !artistName ||
+    !artistHref
+  ) {
+    throw new Error(
+      `Failed to parse submission page: missing fields (url=${url}, title=${title}, description=${rawDescription}, thumbnail=${thumbnailSrc}, artist=${artistName})`,
+    );
+  }
+
+  const description = stripBbcode(rawDescription);
+  const artistUrl = `https://www.furaffinity.net${artistHref}`;
+  if (faContentType === 'embed') {
+    return {
+      type: 'external',
+      info: {
+        url,
+        title,
+        description,
+        artistName,
+        artistUrl,
+        thumbnail: externalThumbnail(script.attr('data-thumbnail-src'), script.attr('data-thumbnail-mimetype')),
+      },
+    };
+  }
+
   const viewCountText =
     $('.submission-page-stats div[title="Views"] div').first().text().trim() || $('div.views span').first().text(); // fallback old layout
   const commentCountText =
@@ -74,19 +122,6 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
   const faveCountText =
     $('.submission-page-stats div[title="Favorites"] div').first().text().trim() ||
     $('div.favorites span').first().text();
-  const thumbnailSrc = $('#submissionImg').attr('data-preview-src');
-  const newArtistLink = $('.submission-description-artist .c-usernameBlockSimple a[href^="/user/"]').first();
-  const artistLink = newArtistLink.length ? newArtistLink : $('.submission-id-sub-container a[href^="/user/"]').first(); // fallback old layout
-  const artistName = artistLink.text().trim();
-  const artistHref = artistLink.attr('href');
-
-  if (!url || !title || rawDescription === undefined || !thumbnailSrc || !artistName || !artistHref) {
-    throw new Error(
-      `Failed to parse submission page: missing fields (url=${url}, title=${title}, description=${rawDescription}, thumbnail=${thumbnailSrc}, artist=${artistName})`,
-    );
-  }
-
-  const description = stripBbcode(rawDescription);
   const descriptionTextEl = $('.submission-description-text').first();
   const descriptionHtml = descriptionTextEl.length
     ? cleanDescriptionHtml(descriptionTextEl.html() ?? '')
@@ -112,11 +147,8 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
     faveCount,
     thumbnailUrl: `https:${thumbnailSrc}`,
     artistName,
-    artistUrl: `https://www.furaffinity.net${artistHref}`,
+    artistUrl,
   };
-
-  const script = $('script[data-content-type]');
-  const faContentType = script.attr('data-content-type');
 
   if (faContentType === 'music') {
     const audioSrc = $('#c-musicPlayer_inner').attr('src');

@@ -20,7 +20,7 @@ type WorkerEnv = {
 
 type WorkerContext = { waitUntil(promise: Promise<unknown>): void };
 const UPSTREAM_FAILURES = new Set(['blocked', 'unauthenticated', 'serverError', 'temporarilyOffline']);
-const EMBEDDABLE = new Set(['image', 'story', 'music']);
+const EMBEDDABLE = new Set(['image', 'story', 'music', 'external']);
 
 function edgeCache(origin: string): SubmissionCache {
   let cache: Promise<Cache> | undefined;
