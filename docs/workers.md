@@ -5,7 +5,7 @@
 | `xfuraffinity-dev` | Serves `dev.xfuraffinity.net` |
 | `xfuraffinity-production` | Serves production after the routes are attached |
 | `xfuraffinity-status-dev` | Logs FurAffinity outcomes from real preview requests |
-| `xfuraffinity-status-production` | Receives FurAffinity outcomes from real production requests and can update the xFurAffinity Service component |
+| `xfuraffinity-status-production` | Receives FurAffinity outcomes from real production requests and can update the FurAffinity component |
 
 ## Credentials and deployments
 
@@ -28,7 +28,7 @@ Pull requests run the existing checks, build all four Worker bundles, and smoke 
    `node scripts/smoke-worker.mjs https://www.xfuraffinity.net 61378430 https://xfuraffinity.net`.
    Watch `SubmissionRequest` outcomes and cache misses as the edge caches fill.
 3. Confirm the production status Worker receives observations with `STATUSPAGE_PUBLISH=false`. Browser redirects and cache hits provide no fresh upstream signal. During idle periods the page keeps its last published state.
-4. After verifying both transitions with a test component, set `STATUSPAGE_PUBLISH=true` for the production status Worker and retire the old automation for **xFurAffinity Service**. Two matching real observations within five minutes can change that component between Operational and Partial Outage. Publishing pauses during active incidents or maintenance.
+4. After verifying the Statuspage credentials and target component, set `STATUSPAGE_PUBLISH=true` for the production status Worker. Two matching real observations within five minutes can change **FurAffinity** between Operational and Partial Outage. Publishing pauses during active incidents or maintenance. **xFurAffinity Service** represents the embed service itself and is managed separately from these upstream observations.
 
 Record the publishing setting in the production environment in `wrangler.status.jsonc` so later deployments use it.
 

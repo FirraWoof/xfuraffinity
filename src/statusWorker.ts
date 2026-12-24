@@ -131,6 +131,7 @@ export default {
     if (!outcome) return new Response(null, { status: 400 });
     const publishing = env.STATUSPAGE_PUBLISH === 'true';
     console.info({ event: 'StatusObservation', outcome, publishing });
-    return env.HEALTH_STATE.getByName('statuspage').fetch(new Request(request.url, { method: 'POST', body: outcome }));
+    const name = env.STATUSPAGE_COMPONENT_ID ? `statuspage:${env.STATUSPAGE_COMPONENT_ID}` : 'statuspage';
+    return env.HEALTH_STATE.getByName(name).fetch(new Request(request.url, { method: 'POST', body: outcome }));
   },
 };
