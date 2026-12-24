@@ -28,7 +28,8 @@
     "simple-git-hooks": "^2.13.1",
     "tsx": "^4",
     "typescript": "^5",
-    "vitest": "^4.0.18"
+    "vitest": "^4.0.18",
+    "wrangler": "^4.177.0"
   },
   "simple-git-hooks": {
     "pre-commit": "pnpm exec lint-staged && pnpm exec tsc --noEmit"

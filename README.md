@@ -4,6 +4,20 @@ Like fxtwitter, but for furaffinity. Fix embeds on chat platforms, and display m
 
 [![](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2F06g33ycs8qmy.statuspage.io%2Fapi%2Fv2%2Fstatus.json&query=status.description&label=xFurAffinity&link=https%3A%2F%2Fxfuraffinity.statuspage.io%2F)](https://firrawoof.github.io/xfuraffinity/)
 
+## Cloudflare Workers preview
+
+The [preview Worker](https://dev.xfuraffinity.net/health) shares the FurAffinity client and embed rendering with
+the Docker app. It caches parsed submissions for up to seven days in each Cloudflare data center and records
+request events in Workers Logs.
+
+For local development, set `SESSION_A` and `SESSION_B` in the ignored `.dev.vars` file and run
+`pnpm exec wrangler dev --config wrangler.jsonc --config wrangler.status.jsonc --var PUBLIC_URL:http://localhost:8787`.
+
+Check `/health` and `/oembed?id=<submission-id>` in a browser. Open `/view/<submission-id>` for the normal
+FurAffinity redirect, or request that URL with a bot user agent to inspect the embed HTML.
+
+See the [Workers deployment and cutover runbook](docs/workers.md) for GitHub Actions, monitoring, and rollback.
+
 ## GIFs in Telegram
 
 Telegram seems to have a funny way of handling GIFs in embeds. It would seem that `og:video` properties need to be

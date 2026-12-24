@@ -254,6 +254,30 @@ describe('unexpected upstream pages', () => {
   });
 });
 
+describe('FurAffinity session forwarding', () => {
+  it('keeps the session on FurAffinity when a submission redirects to another origin', async () => {
+    const cookies: (string | null)[] = [];
+    server.use(
+      http.get('https://www.furaffinity.net/view/148', ({ request }) => {
+        cookies.push(request.headers.get('cookie'));
+        return new HttpResponse(null, { status: 302, headers: { location: '/view/149' } });
+      }),
+      http.get('https://www.furaffinity.net/view/149', ({ request }) => {
+        cookies.push(request.headers.get('cookie'));
+        return new HttpResponse(null, { status: 302, headers: { location: 'https://example.test/submission' } });
+      }),
+      http.get('https://example.test/submission', ({ request }) => {
+        cookies.push(request.headers.get('cookie'));
+        return HttpResponse.text(notFoundHtml);
+      }),
+    );
+
+    const response = await app.inject({ method: 'GET', url: '/view/148', headers: { 'user-agent': DISCORD_UA } });
+    expect(response.body).toContain('Not Found');
+    expect(cookies).toEqual(['a=test-a; b=test-b', 'a=test-a; b=test-b', null]);
+  });
+});
+
 describe('image embeds', () => {
   it('generates image embed for bot', async () => {
     const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': DISCORD_UA } });

@@ -1,49 +1,32 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { getCached, setCached } from './cache.js';
 import type { Config } from './config.js';
-import { generateMessageEmbed } from './embedGenerator/messageEmbed.js';
-import { fetchSubmissionInfo } from './furaffinity/client.js';
-import { escapeHtml } from './html.js';
+import { unexpectedErrorEmbed } from './embedGenerator/messageEmbed.js';
 import { noticeError, recordSubmissionEvent } from './metrics.js';
+import { getOEmbed } from './oembed.js';
 import { identifyService } from './requester.js';
-import { handleSubmission } from './submissionHandler.js';
-import { unexpectedPagesDir } from './unexpectedPages.js';
-
-function cacheControl(submissionResult: string | null): string {
-  switch (submissionResult) {
-    case 'image':
-    case 'story':
-    case 'music':
-    case 'flash':
-    case 'notFound':
-      return 'public, max-age=86400';
-    case 'serverError':
-    case 'unauthenticated':
-    case 'blocked':
-      return 'public, max-age=60';
-    default:
-      // Unexpected errors — don't let anything cache these
-      return 'no-store';
-  }
-}
+import { handleSubmission, invalidSubmissionEmbed, submissionCacheControl } from './submissionHandler.js';
+import { createSubmissionSource } from './submissionSource.js';
+import { saveUnexpectedPage, unexpectedPagesDir } from './unexpectedPages.js';
 
 export function buildApp(config: Config): FastifyInstance {
   const app = Fastify({
     logger: { formatters: { level: (label) => ({ level: label }) } },
     disableRequestLogging: true,
   });
+  const getSubmission = createSubmissionSource(
+    { a: config.sessionA, b: config.sessionB },
+    {
+      get: (id) => getCached(config.cacheDir, id),
+      put: (id, result) => setCached(config.cacheDir, id, result),
+    },
+    (id, html) => saveUnexpectedPage(unexpectedPagesDir(config.cacheDir), id, html),
+  );
 
   app.setErrorHandler((error, _req, reply) => {
     noticeError(error);
     app.log.error({ err: error }, 'unhandled fastify error');
-    reply
-      .type('text/html; charset=utf-8')
-      .send(
-        generateMessageEmbed(
-          'Error',
-          'An unexpected error occurred. Please report this at github.com/FirraWoof/xfuraffinity',
-        ),
-      );
+    reply.type('text/html; charset=utf-8').send(unexpectedErrorEmbed());
   });
 
   app.get('/', (_req, reply) => {
@@ -58,13 +41,11 @@ export function buildApp(config: Config): FastifyInstance {
 
     if (Number.isNaN(id)) {
       app.log.warn({ url: req.url, country, userAgent }, 'invalid submission id');
-      reply
-        .type('text/html; charset=utf-8')
-        .send(generateMessageEmbed('User Error', 'Please use a valid submission URL to generate an embed.'));
+      reply.type('text/html; charset=utf-8').send(invalidSubmissionEmbed());
       return;
     }
 
-    const result = await handleSubmission(id, userAgent, config);
+    const result = await handleSubmission(id, userAgent, config.publicUrl, getSubmission);
 
     const event = {
       submissionId: id,
@@ -104,7 +85,7 @@ export function buildApp(config: Config): FastifyInstance {
     } else {
       reply
         .type('text/html; charset=utf-8')
-        .header('cache-control', cacheControl(result.meta.submissionResult))
+        .header('cache-control', submissionCacheControl(result.meta.submissionResult))
         .send(result.html);
     }
   }
@@ -119,61 +100,9 @@ export function buildApp(config: Config): FastifyInstance {
   app.get('/full/:id/', handleRoute);
 
   app.get('/oembed', async (request, reply) => {
-    const { id: idStr } = request.query as { id?: string };
-    const id = parseInt(idStr ?? '', 10);
-
-    if (Number.isNaN(id)) {
-      reply.status(400).send({ error: 'Missing or invalid id parameter' });
-      return;
-    }
-
-    const cached = await getCached(config.cacheDir, id);
-    const result =
-      cached ??
-      (await fetchSubmissionInfo(id, { a: config.sessionA, b: config.sessionB }, unexpectedPagesDir(config.cacheDir)));
-    if (!cached) await setCached(config.cacheDir, id, result);
-
-    if (result.type !== 'image' && result.type !== 'story' && result.type !== 'music') {
-      reply.status(404).send({ error: 'Submission not found or not embeddable' });
-      return;
-    }
-
-    const oEmbed = {
-      version: '1.0',
-      title: result.info.title,
-      author_name: result.info.artistName,
-      author_url: result.info.artistUrl,
-      provider_name: 'FurAffinity',
-      provider_url: 'https://www.furaffinity.net',
-    };
-
-    if (result.type === 'image' && result.info.contentType === 'video/mp4') {
-      const width = result.info.width ?? 640;
-      const height = result.info.height ?? 360;
-      const videoUrl = escapeHtml(result.info.imageUrl);
-      const posterUrl = escapeHtml(result.info.thumbnailUrl);
-      reply.type('application/json').send({
-        ...oEmbed,
-        type: 'video',
-        html: `<video controls="controls" width="${width}" height="${height}" poster="${posterUrl}"><source src="${videoUrl}" type="video/mp4" /></video>`,
-        width,
-        height,
-      });
-      return;
-    }
-
-    if (result.type === 'image' && result.info.width !== null && result.info.height !== null) {
-      reply.type('application/json').send({
-        ...oEmbed,
-        type: 'photo',
-        url: result.info.imageUrl,
-        width: result.info.width,
-        height: result.info.height,
-      });
-      return;
-    }
-
-    reply.type('application/json').send({ ...oEmbed, type: 'link' });
+    const { id } = request.query as { id?: string };
+    const { body, status } = await getOEmbed(id, getSubmission);
+    reply.status(status).send(body);
   });
 
   return app;
