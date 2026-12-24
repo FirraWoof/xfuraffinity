@@ -37,6 +37,18 @@ const videoHtml = imageHtml
   .replace('Test Image', 'Test Video')
   .replaceAll('123@400-thumb.jpg', '147@400-thumb.jpg')
   .replaceAll('/art/testartist/123/test.jpg', '/art/testartist/147/test.mp4');
+const externalHtml = `<!doctype html><html><head>
+  <meta property="og:url" content="https://www.furaffinity.net/view/150/">
+  <meta property="og:title" content="Test External Video">
+  <meta property="og:description" content="A video hosted separately from the submission.">
+</head><body>
+  <script data-content-type="embed" data-content-url="//d.furaffinity.net/"
+    data-thumbnail-src="//d.furaffinity.net/" data-thumbnail-mimetype="image/jpeg"></script>
+  <div class="submission-description-artist"><div class="c-usernameBlockSimple">
+    <a href="/user/testartist/">TestArtist</a>
+  </div></div>
+  <iframe src="https://media.example.test/player"></iframe>
+</body></html>`;
 const unexpectedHtml =
   '<!doctype html><html><head><title>Unexpected upstream page</title></head><body>diagnostic marker</body></html>';
 
@@ -116,6 +128,17 @@ const defaultHandlers = [
   http.get('https://www.furaffinity.net/view/132', () => new HttpResponse(null, { status: 500 })),
   http.get('https://www.furaffinity.net/view/146', () => HttpResponse.text(unexpectedHtml)),
   http.get('https://www.furaffinity.net/view/147', () => HttpResponse.text(videoHtml)),
+  http.get('https://www.furaffinity.net/view/150', () => HttpResponse.text(externalHtml)),
+  http.get('https://www.furaffinity.net/view/151', () =>
+    HttpResponse.text(
+      externalHtml
+        .replace('/view/150/', '/view/151/')
+        .replace(
+          'data-thumbnail-src="//d.furaffinity.net/"',
+          'data-thumbnail-src="//t.furaffinity.net/151@400-thumb.jpg"',
+        ),
+    ),
+  ),
 
   // Asset requests for images (ranged GET for size + dimensions)
   http.get('https://d.furaffinity.net/art/testartist/123/test.jpg', () =>
@@ -541,6 +564,38 @@ describe('music embeds', () => {
     expect(body).toContain('Test Music New Layout');
     expect(body).toContain('og:audio');
     expect(body).toContain('d.furaffinity.net/art/testartist/136/song.mp3');
+  });
+});
+
+describe('externally hosted submissions', () => {
+  it.each([DISCORD_UA, TELEGRAM_UA])('renders a link preview with no playable media for %s', async (userAgent) => {
+    const response = await app.inject({ method: 'GET', url: '/view/150', headers: { 'user-agent': userAgent } });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain('property="og:title" content="Test External Video"');
+    expect(response.body).toContain('property="og:url" content="https://www.furaffinity.net/view/150/"');
+    expect(response.body).toContain('A video hosted separately from the submission.');
+    expect(response.body).not.toMatch(/og:(image|video|audio)|media\.example\.test|unexpected error/i);
+  });
+
+  it('includes a submission thumbnail when FurAffinity provides one', async () => {
+    const response = await app.inject({ method: 'GET', url: '/view/151', headers: { 'user-agent': DISCORD_UA } });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain('property="og:image" content="https://t.furaffinity.net/151@400-thumb.jpg"');
+    expect(response.body).toContain('/oembed?id=151');
+  });
+
+  it('returns link oEmbed metadata with the submission author', async () => {
+    const response = await app.inject({ method: 'GET', url: '/oembed?id=150' });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      type: 'link',
+      title: 'Test External Video',
+      author_name: 'TestArtist',
+      author_url: 'https://www.furaffinity.net/user/testartist/',
+    });
   });
 });
 

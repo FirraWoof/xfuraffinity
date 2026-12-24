@@ -2,7 +2,7 @@ import { fetchSubmissionInfo, type SaveUnexpectedPage, type Session } from './fu
 import type { SubmissionResult } from './furaffinity/submissionInfo.js';
 
 export const SUBMISSION_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
-const CACHEABLE_TYPES = new Set(['image', 'story', 'music', 'flash', 'notFound']);
+const CACHEABLE_TYPES = new Set(['image', 'story', 'music', 'external', 'flash', 'notFound']);
 
 export type SubmissionCache = {
   get(id: number): Promise<SubmissionResult | null>;

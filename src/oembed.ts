@@ -14,7 +14,8 @@ export async function getOEmbed(idParam: string | undefined, getSubmission: Subm
 }
 
 function buildOEmbed(result: SubmissionResult) {
-  if (result.type !== 'image' && result.type !== 'story' && result.type !== 'music') return null;
+  if (result.type !== 'image' && result.type !== 'story' && result.type !== 'music' && result.type !== 'external')
+    return null;
 
   const common = {
     version: '1.0',

@@ -1,6 +1,7 @@
 import { generateImageEmbed, generateImageTelegramEmbed } from './embedGenerator/imageEmbed.js';
 import { generateMessageEmbed, unexpectedErrorEmbed } from './embedGenerator/messageEmbed.js';
 import { generateMusicEmbed, generateMusicTelegramEmbed } from './embedGenerator/musicEmbed.js';
+import { OpenGraphBuilder } from './embedGenerator/openGraphBuilder.js';
 import { generateStoryEmbed, generateStoryTelegramEmbed } from './embedGenerator/storyEmbed.js';
 import type { ServerErrorDetail } from './furaffinity/submissionInfo.js';
 import { classifyRequester } from './requester.js';
@@ -23,6 +24,7 @@ export function submissionCacheControl(submissionResult: string): string {
     case 'image':
     case 'story':
     case 'music':
+    case 'external':
     case 'flash':
     case 'notFound':
       return 'public, max-age=86400';
@@ -81,6 +83,18 @@ export async function handleSubmission(
             ? generateMusicTelegramEmbed(result.info)
             : generateMusicEmbed(result.info, oEmbedUrl);
         return { type: 'embed', html, meta };
+      }
+      case 'external': {
+        const { url, title, description, thumbnail } = result.info;
+        const builder = new OpenGraphBuilder()
+          .withDefaultMetadata()
+          .withTwitterCard(thumbnail ? 'summary_large_image' : 'summary')
+          .withTitle(title)
+          .withDescription(description)
+          .withUrl(url);
+        if (thumbnail) builder.withImage(thumbnail.url, thumbnail.contentType);
+        if (oEmbedUrl && requester !== 'telegram') builder.withOEmbed(oEmbedUrl);
+        return { type: 'embed', html: builder.build(), meta };
       }
       case 'flash':
         return {
