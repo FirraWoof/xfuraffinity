@@ -27,6 +27,7 @@ type HealthObjectState = {
 
 const OBSERVATION_WINDOW_MS = 5 * 60 * 1000;
 const RETRY_INTERVAL_MS = 60 * 1000;
+const STATUSPAGE_SUMMARY_TIMEOUT_MS = 15 * 1000;
 
 type StatuspageSummary = {
   components: { id: string; status: string }[];
@@ -46,7 +47,7 @@ async function publishStatus(env: StatusEnv, outcome: Observation): Promise<bool
 
   const response = await fetch(new URL('/api/v2/summary.json', origin), {
     cache: 'no-store',
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(STATUSPAGE_SUMMARY_TIMEOUT_MS),
     redirect: 'error',
   });
   if (!response.ok) throw new Error(`Statuspage summary returned HTTP ${response.status}`);
@@ -60,7 +61,10 @@ async function publishStatus(env: StatusEnv, outcome: Observation): Promise<bool
 
   const status = outcome === 'healthy' ? 'operational' : 'partial_outage';
   const previous = outcome === 'healthy' ? 'partial_outage' : 'operational';
-  if (component.status === status) return true;
+  if (component.status === status) {
+    console.info({ event: 'StatuspageAlreadyCurrent', status });
+    return true;
+  }
   if (component.status !== previous) return false;
 
   const updated = await fetch(
