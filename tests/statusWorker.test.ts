@@ -104,6 +104,17 @@ describe('observed embed health', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('keeps observation state separate for each Statuspage component', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    const getByName = vi.fn().mockReturnValue({ fetch });
+    const config = { ...env, HEALTH_STATE: { getByName } };
+
+    await worker.fetch(observation('healthy'), { ...config, STATUSPAGE_COMPONENT_ID: 'upstream' });
+    await worker.fetch(observation('healthy'), { ...config, STATUSPAGE_COMPONENT_ID: 'service' });
+
+    expect(getByName.mock.calls).toEqual([['statuspage:upstream'], ['statuspage:service']]);
+  });
+
   it('leaves the page alone during an active incident', async () => {
     const state = createHealthState();
     const fetchMock = vi.fn().mockResolvedValueOnce(summary('partial_outage', [{ status: 'investigating' }]));
