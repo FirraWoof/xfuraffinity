@@ -1,6 +1,6 @@
 import { guessContentType, sniffContentType } from './contentType.js';
 import { parseImageDimensions } from './imageDimensions.js';
-import { parseSubmissionPage, type SubmissionPageResult } from './submission.js';
+import { parseSubmissionPage, SubmissionPageParseError, type SubmissionPageResult } from './submission.js';
 import type { AudioContentType, ContentType, SubmissionResult } from './submissionInfo.js';
 
 export type Session = { a: string; b: string };
@@ -9,6 +9,25 @@ export type SaveUnexpectedPage = (id: number, html: string) => Promise<string>;
 export class FurAffinityConnectionError extends Error {
   constructor(cause: unknown) {
     super('Could not reach FurAffinity', { cause });
+  }
+}
+
+export class FurAffinityPageError extends Error {
+  constructor(
+    readonly diagnostics: {
+      submissionId: number;
+      parseFailure: string;
+      upstreamStatus: number;
+      upstreamHost: string;
+      upstreamContentType?: string;
+      upstreamCfRay?: string;
+      upstreamChallenge: boolean;
+      upstreamBodyLength: number;
+      upstreamSystemNotice?: string;
+    },
+    cause: unknown,
+  ) {
+    super(`Failed to parse submission page: ${diagnostics.parseFailure}`, { cause });
   }
 }
 
@@ -56,7 +75,22 @@ export async function fetchSubmissionInfo(
   try {
     result = parseSubmissionPage(html);
   } catch (err) {
-    const parseError = err instanceof Error ? err : new Error(String(err));
+    const pageFailure = err instanceof SubmissionPageParseError ? err : undefined;
+    const finalUrl = new URL(response.url || submissionUrl);
+    const parseError = new FurAffinityPageError(
+      {
+        submissionId: id,
+        parseFailure: pageFailure?.reason ?? 'unexpected parser error',
+        upstreamStatus: response.status,
+        upstreamHost: finalUrl.hostname,
+        upstreamContentType: response.headers.get('content-type')?.split(';')[0].trim().slice(0, 80),
+        upstreamCfRay: response.headers.get('cf-ray')?.slice(0, 40),
+        upstreamChallenge: response.headers.get('cf-mitigated') === 'challenge',
+        upstreamBodyLength: html.length,
+        upstreamSystemNotice: finalUrl.origin === BASE_URL ? pageFailure?.systemNotice : undefined,
+      },
+      err,
+    );
     if (saveUnexpectedPage) {
       try {
         Object.assign(parseError, { unexpectedPagePath: await saveUnexpectedPage(id, html) });

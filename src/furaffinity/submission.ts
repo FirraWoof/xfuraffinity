@@ -15,18 +15,52 @@ export type SubmissionPageResult =
   | { type: 'external'; info: ExternalInfo }
   | { type: 'flash' }
   | { type: 'notFound' }
+  | { type: 'pendingDeletion' }
   | { type: 'unauthenticated' }
   | { type: 'accountDisabled' }
   | { type: 'blocked' }
   | { type: 'temporarilyOffline' };
 
 const SUBMISSION_NOT_FOUND_TEXT = 'not in our database';
+const PENDING_DELETION_TEXT = 'pending deletion by a request from its owner';
 const UNAUTHENTICATED_TEXT = 'please log in';
 const LOGIN_REQUIRED_TITLE = 'login required';
 const ACCOUNT_DISABLED_TITLE = 'account disabled';
 const FA_OFFLINE_TITLE = 'temporarily offline';
 const CLOUDFLARE_JS_REQUIRED_TEXT = 'enable javascript and cookies to continue';
 const CLOUDFLARE_CHECKING_TEXT = 'checking your browser';
+
+export class SubmissionPageParseError extends Error {
+  readonly #systemNotice?: string;
+
+  constructor(
+    readonly reason: string,
+    systemNotice?: string,
+  ) {
+    super(`Failed to parse submission page: ${reason}`);
+    this.#systemNotice = systemNotice;
+  }
+
+  get systemNotice(): string | undefined {
+    return this.#systemNotice;
+  }
+}
+
+function readSystemNotice($: cheerio.CheerioAPI): string | undefined {
+  const notice = $('#standardpage section.notice-message .section-body').first().clone();
+  if (notice.find('h2').first().text().trim() !== 'System Message') return undefined;
+
+  notice.find('h2, script, style, [hidden], .alignright').remove();
+  return (
+    notice
+      .text()
+      .replace(/https?:\/\/[^\s<>]+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, '[redacted]')
+      .replace(/\b(a|b|token|session|password)\s*=\s*[^\s;]+/gi, '$1=[redacted]')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240) || undefined
+  );
+}
 
 function externalThumbnail(src: string | undefined, contentType: string | undefined): ExternalInfo['thumbnail'] {
   if (!src || !URL.canParse(src, 'https://www.furaffinity.net')) return null;
@@ -40,6 +74,7 @@ function externalThumbnail(src: string | undefined, contentType: string | undefi
 
 export function parseSubmissionPage(html: string): SubmissionPageResult {
   const $ = cheerio.load(html);
+  const parseError = (reason: string) => new SubmissionPageParseError(reason, readSystemNotice($));
 
   if ($('#challenge-form').length > 0) {
     return { type: 'blocked' };
@@ -60,6 +95,11 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
   }
   if (pageTitle.includes(FA_OFFLINE_TITLE)) {
     return { type: 'temporarilyOffline' };
+  }
+
+  const noticeText = $('.notice-message .section-body').text().replace(/\s+/g, ' ').toLowerCase();
+  if (noticeText.includes(PENDING_DELETION_TEXT)) {
+    return { type: 'pendingDeletion' };
   }
 
   const sectionBodyText = $('.section-body').text();
@@ -93,9 +133,14 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
     !artistName ||
     !artistHref
   ) {
-    throw new Error(
-      `Failed to parse submission page: missing fields (url=${url}, title=${title}, description=${rawDescription}, thumbnail=${thumbnailSrc}, artist=${artistName})`,
-    );
+    const missing = [
+      !url && 'url',
+      !title && 'title',
+      rawDescription === undefined && 'description',
+      !thumbnailSrc && faContentType !== 'embed' && 'thumbnail',
+      (!artistName || !artistHref) && 'artist',
+    ].filter(Boolean);
+    throw parseError(`missing fields (${missing.join(', ')})`);
   }
 
   const description = stripBbcode(rawDescription);
@@ -132,9 +177,12 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
   const faveCount = parseInt(faveCountText, 10);
 
   if (Number.isNaN(viewCount) || Number.isNaN(commentCount) || Number.isNaN(faveCount)) {
-    throw new Error(
-      `Failed to parse submission counts (views="${viewCountText}", comments="${commentCountText}", faves="${faveCountText}")`,
-    );
+    const invalid = [
+      Number.isNaN(viewCount) && 'views',
+      Number.isNaN(commentCount) && 'comments',
+      Number.isNaN(faveCount) && 'faves',
+    ].filter(Boolean);
+    throw parseError(`invalid counts (${invalid.join(', ')})`);
   }
 
   const commonInfo: CommonPageInfo = {
@@ -153,7 +201,7 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
   if (faContentType === 'music') {
     const audioSrc = $('#c-musicPlayer_inner').attr('src');
     if (!audioSrc) {
-      throw new Error('Failed to parse music submission: missing audio URL');
+      throw parseError('missing audio URL');
     }
     return { type: 'music', info: { ...commonInfo, audioUrl: `https:${audioSrc}` } };
   }
@@ -162,7 +210,7 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
     const contentUrl = script.attr('data-content-url');
     const extension = script.attr('data-content-extension');
     if (!contentUrl || !extension) {
-      throw new Error('Failed to parse story submission: missing content URL or extension');
+      throw parseError('missing story content URL or extension');
     }
     return { type: 'story', info: { ...commonInfo, contentUrl: `https:${contentUrl}`, extension } };
   }
@@ -171,7 +219,7 @@ export function parseSubmissionPage(html: string): SubmissionPageResult {
   const downloadHref =
     $('#submission-options a[href^="//d.furaffinity.net"]').attr('href') || $('div.download a').attr('href'); // fallback old layout
   if (!downloadHref) {
-    throw new Error(`Failed to parse submission page: missing download href (url=${url})`);
+    throw parseError('missing download URL');
   }
 
   return {
