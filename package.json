@@ -4,9 +4,7 @@
   "type": "module",
   "packageManager": "pnpm@11.1.1",
   "scripts": {
-    "build": "tsc",
-    "start": "node -r newrelic dist/index.js",
-    "dev": "dotenv -- tsx watch src/index.ts",
+    "dev": "wrangler dev --config wrangler.jsonc --config wrangler.status.jsonc --var PUBLIC_URL:http://localhost:8787",
     "test": "vitest run",
     "lint": "biome check src",
     "format": "biome format --write src",
@@ -14,19 +12,14 @@
   },
   "dependencies": {
     "cheerio": "^1",
-    "fastify": "^5",
-    "neverthrow": "^8",
-    "newrelic": "^13.19.1"
+    "neverthrow": "^8"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.15",
-    "@types/newrelic": "^9",
     "@types/node": "^22",
-    "dotenv-cli": "^8",
     "lint-staged": "^17.0.5",
     "msw": "^2.12.10",
     "simple-git-hooks": "^2.13.1",
-    "tsx": "^4",
     "typescript": "^5",
     "vitest": "^4.0.18",
     "wrangler": "^4.177.0"
@@ -36,15 +29,5 @@
   },
   "lint-staged": {
     "*.{ts,js,json}": "biome check --fix --no-errors-on-unmatched"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "@datadog/pprof",
-      "@newrelic/fn-inspect",
-      "@newrelic/native-metrics",
-      "esbuild",
-      "msw",
-      "protobufjs"
-    ]
   }
 }

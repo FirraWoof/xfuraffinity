@@ -3,7 +3,7 @@
 | Worker | Role |
 | --- | --- |
 | `xfuraffinity-dev` | Serves `dev.xfuraffinity.net` |
-| `xfuraffinity-production` | Serves production after the routes are attached |
+| `xfuraffinity-production` | Serves `xfuraffinity.net` and `www.xfuraffinity.net` |
 | `xfuraffinity-status-dev` | Logs FurAffinity outcomes from real preview requests |
 | `xfuraffinity-status-production` | Receives FurAffinity outcomes from real production requests and can update the FurAffinity component |
 
@@ -15,22 +15,18 @@
 
 Pull requests run the existing checks, build all four Worker bundles, and smoke test the Worker runtime locally. Updates to `main` deploy and test dev. Run **Deploy Cloudflare Workers** from `main` with **publish_production** selected to deploy that same tested revision to the production Workers. Manage hostnames and routes in Cloudflare separately from version deployments.
 
-## Before switching traffic
+## Verify a release
 
 1. Run `node scripts/smoke-worker.mjs https://dev.xfuraffinity.net 61378430` and try a chat unfurl. Confirm the preview shows a real logged-in image and the oEmbed link points to dev.
-2. In Workers Logs, check `FurAffinityObservation` on the app Worker or `StatusObservation` on the status Worker after a real request misses the cache. Review Workers Issues for unexpected errors. FurAffinity blocks, expired sessions, and upstream errors can render as HTTP 200 embeds.
-3. Confirm both `xfuraffinity.net` and `www.xfuraffinity.net` have their proxied Tunnel CNAMEs and that Docker is healthy. Keep the Tunnel and the Docker build available for rollback.
-
-## Cutover
-
-1. In Cloudflare, attach the two Worker Routes `xfuraffinity.net/*` and `www.xfuraffinity.net/*` to `xfuraffinity-production`. Keep the Tunnel CNAMEs.
-2. Run `node scripts/smoke-worker.mjs https://xfuraffinity.net 61378430` and
+2. After the production deploy succeeds, run `node scripts/smoke-worker.mjs https://xfuraffinity.net 61378430` and
    `node scripts/smoke-worker.mjs https://www.xfuraffinity.net 61378430 https://xfuraffinity.net`.
-   Watch `SubmissionRequest` outcomes and cache misses as the edge caches fill.
-3. Confirm the production status Worker receives observations with `STATUSPAGE_PUBLISH=false`. Browser redirects and cache hits provide no fresh upstream signal. During idle periods the page keeps its last published state.
-4. After verifying the Statuspage credentials and target component, set `STATUSPAGE_PUBLISH=true` for the production status Worker. Two matching real observations within five minutes can change **FurAffinity** between Operational and Partial Outage. Publishing pauses during active incidents or maintenance. **xFurAffinity Service** represents the embed service itself and is managed separately from these upstream observations.
+3. Review Workers Issues and `SubmissionRequest` outcomes. FurAffinity blocks, expired sessions, and upstream errors can render as HTTP 200 embeds.
 
-Record the publishing setting in the production environment in `wrangler.status.jsonc` so later deployments use it.
+## Statuspage
+
+When an embed request misses the cache, check `FurAffinityObservation` on the app Worker or `StatusObservation` on the status Worker. Browser redirects and cache hits provide no fresh upstream signal. During idle periods the page keeps its last published state.
+
+With `STATUSPAGE_PUBLISH=true` in the production environment in `wrangler.status.jsonc`, two matching observations within five minutes can change **FurAffinity** between Operational and Partial Outage. Publishing pauses during active incidents or maintenance. **xFurAffinity Service** represents the embed service itself and is managed separately from these upstream observations.
 
 ## Investigating parser alerts
 
@@ -40,4 +36,4 @@ In Workers Logs for `xfuraffinity-production`, filter for `event = SubmissionReq
 
 ## Rollback
 
-Disable Statuspage publishing before removing the two Worker Routes. The existing DNS records send traffic through the Tunnel again. Verify both production hostnames, and re-enable the previous Statuspage automation if it was retired.
+In the Cloudflare dashboard, open **Workers & Pages** and select **Deployments** for the affected Worker. Choose the last known-good version and use **Rollback**. If both Workers need rolling back, restore `xfuraffinity-status-production` first and then `xfuraffinity-production`, using versions with the same release tag. Leave the production routes attached and rerun both production smoke checks. [Cloudflare rollback documentation](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
