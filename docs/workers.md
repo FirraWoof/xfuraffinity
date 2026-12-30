@@ -32,6 +32,12 @@ Pull requests run the existing checks, build all four Worker bundles, and smoke 
 
 Record the publishing setting in the production environment in `wrangler.status.jsonc` so later deployments use it.
 
+## Investigating parser alerts
+
+In Workers Logs for `xfuraffinity-production`, filter for `event = SubmissionRequest`, `submissionResult = error`, and entries with `parseFailure`. Use the alert time as the starting point and include the preceding few minutes for alert delivery lag. The `submissionId` and `route` fields identify the submission and whether the request was for a preview or oEmbed.
+
+`parseFailure` identifies the missing fields or other validation failure. `upstreamStatus`, `upstreamHost`, `upstreamContentType`, `upstreamCfRay`, `upstreamChallenge`, and `upstreamBodyLength` describe the response at the time of the error. `upstreamSystemNotice` contains up to 240 characters of redacted text when FurAffinity returned a recognized system-message layout. Use the invocation's Ray ID to match the request in Workers Logs and `upstreamCfRay` to identify the separate request to FurAffinity.
+
 ## Rollback
 
 Disable Statuspage publishing before removing the two Worker Routes. The existing DNS records send traffic through the Tunnel again. Verify both production hostnames, and re-enable the previous Statuspage automation if it was retired.

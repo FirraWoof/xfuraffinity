@@ -68,6 +68,7 @@ export type SubmissionResult =
   | { type: 'external'; info: ExternalInfo }
   | { type: 'flash' }
   | { type: 'notFound' }
+  | { type: 'pendingDeletion' }
   | { type: 'serverError'; detail: ServerErrorDetail }
   | { type: 'unauthenticated' }
   | { type: 'accountDisabled' }

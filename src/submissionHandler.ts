@@ -108,6 +108,15 @@ export async function handleSubmission(
           html: generateMessageEmbed('Not Found', `The submission ${id} was not found on FurAffinity`),
           meta,
         };
+      case 'pendingDeletion':
+        return {
+          type: 'embed',
+          html: generateMessageEmbed(
+            'Pending Deletion',
+            "This submission is pending deletion on FurAffinity at the owner's request.",
+          ),
+          meta,
+        };
       case 'serverError':
         return {
           type: 'embed',

@@ -1,5 +1,5 @@
 import { unexpectedErrorEmbed } from './embedGenerator/messageEmbed.js';
-import { FurAffinityConnectionError } from './furaffinity/client.js';
+import { FurAffinityConnectionError, FurAffinityPageError } from './furaffinity/client.js';
 import type { SubmissionResult } from './furaffinity/submissionInfo.js';
 import { getOEmbed } from './oembed.js';
 import { identifyService } from './requester.js';
@@ -131,6 +131,7 @@ async function handleRequest(request: Request, env: WorkerEnv, ctx: WorkerContex
   const { meta, ...result } = await handleSubmission(id, userAgent, publicUrl, getSubmission);
   const event = {
     event: 'SubmissionRequest',
+    route: 'preview',
     submissionId: id,
     requester: meta.requester,
     service: identifyService(userAgent),
@@ -142,7 +143,8 @@ async function handleRequest(request: Request, env: WorkerEnv, ctx: WorkerContex
     upstreamCfRay: meta.serverError?.cfRay,
   };
   if (meta.error) {
-    console.error(event, meta.error);
+    const diagnostics = meta.error instanceof FurAffinityPageError ? meta.error.diagnostics : undefined;
+    console.error({ ...event, ...diagnostics }, meta.error);
   } else if (UPSTREAM_FAILURES.has(meta.submissionResult)) {
     console.warn(event);
   } else {
@@ -172,7 +174,14 @@ export default {
     try {
       response = await handleRequest(request, env, ctx);
     } catch (error) {
-      console.error('Unexpected request error', error);
+      if (error instanceof FurAffinityPageError) {
+        console.error(
+          { event: 'SubmissionRequest', route: 'oembed', submissionResult: 'error', ...error.diagnostics },
+          error,
+        );
+      } else {
+        console.error('Unexpected request error', error);
+      }
       response = embedResponse(unexpectedErrorEmbed());
     }
     return request.method === 'HEAD' ? new Response(null, response) : response;
