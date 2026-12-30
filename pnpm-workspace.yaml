@@ -1,9 +1,5 @@
 allowBuilds:
-  '@datadog/pprof': true
-  '@newrelic/fn-inspect': true
-  '@newrelic/native-metrics': true
   esbuild: true
   msw: true
-  protobufjs: true
   simple-git-hooks: true
   workerd: true

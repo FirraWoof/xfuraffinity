@@ -1,14 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { FastifyInstance } from 'fastify';
 import { HttpResponse, http } from 'msw';
 import { setupServer } from 'msw/node';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
-import { ensureCacheDir } from '../src/cache.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createWorkerRuntime } from './workerRuntime.js';
 
 const fixturesDir = fileURLToPath(new URL('./fixtures', import.meta.url));
 const fixture = (name: string) => readFileSync(join(fixturesDir, name), 'utf-8');
@@ -49,9 +45,6 @@ const externalHtml = `<!doctype html><html><head>
   </div></div>
   <iframe src="https://media.example.test/player"></iframe>
 </body></html>`;
-const unexpectedHtml =
-  '<!doctype html><html><head><title>Unexpected upstream page</title></head><body>diagnostic marker</body></html>';
-
 const DISCORD_UA = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
 const TELEGRAM_UA = 'TelegramBot (like TwitterBot)';
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
@@ -126,7 +119,6 @@ const defaultHandlers = [
   http.get('https://www.furaffinity.net/view/141', () => HttpResponse.text(imageBbcodeDescHtml)),
   http.get('https://www.furaffinity.net/view/142', () => HttpResponse.text(imageRichDescHtml)),
   http.get('https://www.furaffinity.net/view/132', () => new HttpResponse(null, { status: 500 })),
-  http.get('https://www.furaffinity.net/view/146', () => HttpResponse.text(unexpectedHtml)),
   http.get('https://www.furaffinity.net/view/147', () => HttpResponse.text(videoHtml)),
   http.get('https://www.furaffinity.net/view/150', () => HttpResponse.text(externalHtml)),
   http.get('https://www.furaffinity.net/view/151', () =>
@@ -191,89 +183,63 @@ const defaultHandlers = [
 
 const server = setupServer(...defaultHandlers);
 
-let app: FastifyInstance;
-let cacheDir: string;
+let app: ReturnType<typeof createWorkerRuntime>;
 
-beforeAll(async () => {
+beforeAll(() => {
   server.listen({ onUnhandledRequest: 'error' });
-
-  cacheDir = await mkdtemp(join(tmpdir(), 'xfuraffinity-test-'));
-  await ensureCacheDir(cacheDir);
-  app = buildApp({
-    sessionA: 'test-a',
-    sessionB: 'test-b',
-    port: 0,
-    cacheDir,
-    publicUrl: 'https://example.com',
-  });
-  await app.ready();
 });
 
-afterEach(() => {
+beforeEach(() => {
+  app = createWorkerRuntime();
+});
+
+afterEach(async () => {
+  await app.wait();
+  vi.unstubAllGlobals();
   server.resetHandlers();
 });
 
-afterAll(async () => {
+afterAll(() => {
   server.close();
-  await app.close();
-  await rm(cacheDir, { recursive: true });
 });
 
 describe('healthcheck', () => {
   it('returns 200 with status ok', async () => {
-    const response = await app.inject({ method: 'GET', url: '/health' });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ status: 'ok' });
+    const response = await app.fetch('/health');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'ok' });
   });
 });
 
 describe('routing', () => {
   it('redirects humans to FurAffinity', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': BROWSER_UA } });
-    expect(response.statusCode).toBe(302);
-    expect(response.headers.location).toBe('https://www.furaffinity.net/view/123');
+    const response = await app.fetch('/view/123', { 'user-agent': BROWSER_UA });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://www.furaffinity.net/view/123');
   });
 
   it('handles /full/:id route', async () => {
-    const response = await app.inject({ method: 'GET', url: '/full/123', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Test Image');
+    const response = await app.fetch('/full/123', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Test Image');
   });
 
   it('handles trailing slash variants', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123/', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Test Image');
+    const response = await app.fetch('/view/123/', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Test Image');
   });
 
   it('returns error for non-numeric id', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/abc', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('User Error');
+    const response = await app.fetch('/view/abc', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('User Error');
   });
 
   it('redirects GET / to docs', async () => {
-    const response = await app.inject({ method: 'GET', url: '/' });
-    expect(response.statusCode).toBe(302);
-    expect(response.headers.location).toContain('firrawoof.github.io');
-  });
-});
-
-describe('unexpected upstream pages', () => {
-  it('saves the full page in a protected diagnostics directory', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/146', headers: { 'user-agent': DISCORD_UA } });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('xfuraffinity Error');
-
-    const directory = join(cacheDir, 'unexpected-pages');
-    const files = await readdir(directory);
-    expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^submission-146-.*\.html$/);
-
-    const path = join(directory, files[0]);
-    expect(await readFile(path, 'utf-8')).toBe(unexpectedHtml);
-    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const response = await app.fetch('/');
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toContain('firrawoof.github.io');
   });
 });
 
@@ -295,17 +261,17 @@ describe('FurAffinity session forwarding', () => {
       }),
     );
 
-    const response = await app.inject({ method: 'GET', url: '/view/148', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.body).toContain('Not Found');
+    const response = await app.fetch('/view/148', { 'user-agent': DISCORD_UA });
+    expect(await response.text()).toContain('Not Found');
     expect(cookies).toEqual(['a=test-a; b=test-b', 'a=test-a; b=test-b', null]);
   });
 });
 
 describe('image embeds', () => {
   it('generates image embed for bot', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/123', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('og:image');
     expect(body).toContain('https://d.furaffinity.net/art/testartist/123/test.jpg');
     expect(body).toContain('twitter:card');
@@ -316,8 +282,8 @@ describe('image embeds', () => {
   });
 
   it('includes view/comment/fave stats in description', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': DISCORD_UA } });
-    const body = response.body;
+    const response = await app.fetch('/view/123', { 'user-agent': DISCORD_UA });
+    const body = await response.text();
     // Stats formatted as 1,234 (Intl.NumberFormat)
     expect(body).toContain('1,234');
     expect(body).toContain('56');
@@ -325,25 +291,25 @@ describe('image embeds', () => {
   });
 
   it('generates GIF embed with og:image for non-Telegram bots', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/124', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/124', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('og:image');
     expect(body).toContain('https://d.furaffinity.net/art/testartist/124/test.gif');
     expect(body).not.toContain('og:video');
   });
 
   it('includes oEmbed link tag pointing to /oembed?id=', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': DISCORD_UA } });
-    const body = response.body;
+    const response = await app.fetch('/view/123', { 'user-agent': DISCORD_UA });
+    const body = await response.text();
     expect(body).toContain('application/json+oembed');
     expect(body).toContain('https://example.com/oembed?id=123');
   });
 
   it('parses submission correctly with new FA layout (.submission-page-stats)', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/134', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/134', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Test Image New Layout');
     expect(body).toContain('og:image');
     expect(body).toContain('https://d.furaffinity.net/art/testartist/134/test.jpg');
@@ -353,16 +319,17 @@ describe('image embeds', () => {
   });
 
   it('renders embed when og:description is empty', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/138', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Test Image Empty Desc');
-    expect(response.body).toContain('og:image');
+    const response = await app.fetch('/view/138', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('Test Image Empty Desc');
+    expect(body).toContain('og:image');
   });
 
   it('strips BBCode tags from the description', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/141', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/141', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Bold and red text');
     expect(body).not.toContain('[b]');
     expect(body).not.toContain('[color=red]');
@@ -380,11 +347,12 @@ describe('image content type detection', () => {
         imageResponse('application/octet-stream', 400120, pngHeader(900, 700)),
       ),
     );
-    const response = await app.inject({ method: 'GET', url: '/view/143', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('og:image');
-    expect(response.body).toContain('og:image:width" content="900"');
-    expect(response.body).not.toContain('xfuraffinity Error');
+    const response = await app.fetch('/view/143', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('og:image');
+    expect(body).toContain('og:image:width" content="900"');
+    expect(body).not.toContain('xfuraffinity Error');
   });
 
   it('falls back to the header when the bytes are unrecognized', async () => {
@@ -396,43 +364,48 @@ describe('image content type detection', () => {
         imageResponse('image/png', 1024, Buffer.from('not an image')),
       ),
     );
-    const response = await app.inject({ method: 'GET', url: '/view/144', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('og:image');
-    expect(response.body).not.toContain('xfuraffinity Error');
+    const response = await app.fetch('/view/144', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('og:image');
+    expect(body).not.toContain('xfuraffinity Error');
   });
 });
 
 describe('cache', () => {
   it('handles concurrent cache misses for the same submission', async () => {
+    let pageRequests = 0;
     server.use(
-      http.get('https://www.furaffinity.net/view/145', () =>
-        HttpResponse.text(imagePageWithDownload('/art/testartist/145/test.jpg')),
-      ),
+      http.get('https://www.furaffinity.net/view/145', () => {
+        pageRequests++;
+        return HttpResponse.text(imagePageWithDownload('/art/testartist/145/test.jpg'));
+      }),
       http.get('https://d.furaffinity.net/art/testartist/145/test.jpg', () =>
         imageResponse('image/jpeg', 1048576, jpegHeader(1200, 800)),
       ),
     );
     const responses = await Promise.all([
-      app.inject({ method: 'GET', url: '/view/145', headers: { 'user-agent': DISCORD_UA } }),
-      app.inject({ method: 'GET', url: '/oembed?id=145' }),
-      app.inject({ method: 'GET', url: '/view/145/', headers: { 'user-agent': DISCORD_UA } }),
+      app.fetch('/view/145', { 'user-agent': DISCORD_UA }),
+      app.fetch('/oembed?id=145'),
+      app.fetch('/view/145/', { 'user-agent': DISCORD_UA }),
     ]);
     for (const response of responses) {
-      expect(response.statusCode).toBe(200);
-      expect(response.body).not.toContain('xfuraffinity Error');
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain('xfuraffinity Error');
     }
-    const files = await readdir(cacheDir);
-    expect(files).toContain('145.json');
-    expect(files.filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    const requestCount = pageRequests;
+    expect(requestCount).toBeGreaterThan(0);
+    const cached = await app.fetch('/oembed?id=145');
+    expect(await cached.json()).toMatchObject({ type: 'photo', title: 'Test Image' });
+    expect(pageRequests).toBe(requestCount);
   });
 });
 
 describe('telegram image embeds', () => {
   it('uses og:image with full URL and no oEmbed for regular image', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/123', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Test Image');
     expect(body).toContain('og:image');
     expect(body).toContain('https://d.furaffinity.net/art/testartist/123/test.jpg');
@@ -442,25 +415,26 @@ describe('telegram image embeds', () => {
   });
 
   it('falls back to thumbnail when image is >5MB', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/125', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/125', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('og:image" content="https://t.furaffinity.net/125@400-thumb.jpg"');
     expect(body).not.toContain('og:image" content="https://d.furaffinity.net/art/testartist/125/large.jpg"');
     expect(body).not.toContain('og:image:width');
   });
 
   it('falls back to thumbnail when content-length header is missing', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/137', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('og:image" content="https://t.furaffinity.net/137@400-thumb.jpg"');
-    expect(response.body).not.toContain('og:image" content="https://d.furaffinity.net/art/testartist/137/test.jpg"');
+    const response = await app.fetch('/view/137', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('og:image" content="https://t.furaffinity.net/137@400-thumb.jpg"');
+    expect(body).not.toContain('og:image" content="https://d.furaffinity.net/art/testartist/137/test.jpg"');
   });
 
   it('uses video/mp4 for GIF on Telegram', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/124', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/124', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('og:video');
     expect(body).toContain('video/mp4');
     expect(body).not.toContain('og:image');
@@ -469,9 +443,9 @@ describe('telegram image embeds', () => {
 
 describe('telegram instant view', () => {
   it('renders an article body with title, author and image for images', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/123', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('<body>');
     expect(body).toContain('<article>');
     expect(body).toContain('<h1>Test Image</h1>');
@@ -480,31 +454,31 @@ describe('telegram instant view', () => {
   });
 
   it('does not emit a body for non-telegram bots', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/123', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.body).not.toContain('<body>');
+    const response = await app.fetch('/view/123', { 'user-agent': DISCORD_UA });
+    expect(await response.text()).not.toContain('<body>');
   });
 
   it('renders the story text as paragraphs for stories', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/126', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/126', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('<article>');
     expect(body).toContain('<h1>Test Story</h1>');
     expect(body).toContain('Once upon a time');
   });
 
   it('renders an audio element for music', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/127', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/127', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('<article>');
     expect(body).toContain('<audio src="https://d.furaffinity.net/art/testartist/127/song.mp3"');
   });
 
   it('renders the full rich description (not the truncated og snippet)', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/142', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/142', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     const article = body.slice(body.indexOf('<article>'));
     // Full text from .submission-description-text, not the truncated og:description snippet
     expect(article).toContain('Full description with a');
@@ -522,17 +496,17 @@ describe('telegram instant view', () => {
 
 describe('story embeds', () => {
   it('generates story embed with excerpt in description', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/126', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/126', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Test Story');
     expect(body).toContain('Once upon a time');
   });
 
   it('parses story correctly with new FA layout', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/135', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/135', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Test Story New Layout');
     expect(body).toContain('A new layout story excerpt.');
   });
@@ -540,9 +514,9 @@ describe('story embeds', () => {
 
 describe('music embeds', () => {
   it('generates standard music embed with og:audio', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/127', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/127', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Test Music');
     expect(body).toContain('og:audio');
     expect(body).toContain('d.furaffinity.net/art/testartist/127/song.mp3');
@@ -550,17 +524,17 @@ describe('music embeds', () => {
   });
 
   it('generates Telegram music embed without og:audio', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/127', headers: { 'user-agent': TELEGRAM_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/127', { 'user-agent': TELEGRAM_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Test Music');
     expect(body).not.toContain('og:audio');
   });
 
   it('parses music correctly with new FA layout', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/136', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    const body = response.body;
+    const response = await app.fetch('/view/136', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    const body = await response.text();
     expect(body).toContain('Test Music New Layout');
     expect(body).toContain('og:audio');
     expect(body).toContain('d.furaffinity.net/art/testartist/136/song.mp3');
@@ -569,28 +543,30 @@ describe('music embeds', () => {
 
 describe('externally hosted submissions', () => {
   it.each([DISCORD_UA, TELEGRAM_UA])('renders a link preview with no playable media for %s', async (userAgent) => {
-    const response = await app.inject({ method: 'GET', url: '/view/150', headers: { 'user-agent': userAgent } });
+    const response = await app.fetch('/view/150', { 'user-agent': userAgent });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('property="og:title" content="Test External Video"');
-    expect(response.body).toContain('property="og:url" content="https://www.furaffinity.net/view/150/"');
-    expect(response.body).toContain('A video hosted separately from the submission.');
-    expect(response.body).not.toMatch(/og:(image|video|audio)|media\.example\.test|unexpected error/i);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('property="og:title" content="Test External Video"');
+    expect(body).toContain('property="og:url" content="https://www.furaffinity.net/view/150/"');
+    expect(body).toContain('A video hosted separately from the submission.');
+    expect(body).not.toMatch(/og:(image|video|audio)|media\.example\.test|unexpected error/i);
   });
 
   it('includes a submission thumbnail when FurAffinity provides one', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/151', headers: { 'user-agent': DISCORD_UA } });
+    const response = await app.fetch('/view/151', { 'user-agent': DISCORD_UA });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('property="og:image" content="https://t.furaffinity.net/151@400-thumb.jpg"');
-    expect(response.body).toContain('/oembed?id=151');
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('property="og:image" content="https://t.furaffinity.net/151@400-thumb.jpg"');
+    expect(body).toContain('/oembed?id=151');
   });
 
   it('returns link oEmbed metadata with the submission author', async () => {
-    const response = await app.inject({ method: 'GET', url: '/oembed?id=150' });
+    const response = await app.fetch('/oembed?id=150');
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
       type: 'link',
       title: 'Test External Video',
       author_name: 'TestArtist',
@@ -601,51 +577,51 @@ describe('externally hosted submissions', () => {
 
 describe('error states', () => {
   it('returns Not Found for missing submission', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/129', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Not Found');
+    const response = await app.fetch('/view/129', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Not Found');
   });
 
   it('returns Unsupported for flash submission', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/128', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Unsupported Submission');
+    const response = await app.fetch('/view/128', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Unsupported Submission');
   });
 
   it('returns Session Expired for unauthenticated', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/130', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Session Expired');
+    const response = await app.fetch('/view/130', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Session Expired');
   });
 
   it('returns Session Expired for login-required page (title-based detection)', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/133', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Session Expired');
+    const response = await app.fetch('/view/133', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Session Expired');
   });
 
   it('returns Account Disabled for disabled account page', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/139', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Account Disabled');
+    const response = await app.fetch('/view/139', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Account Disabled');
   });
 
   it('returns Blocked for Cloudflare-blocked page', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/131', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('Blocked by FurAffinity');
+    const response = await app.fetch('/view/131', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Blocked by FurAffinity');
   });
 
   it('returns FurAffinity Offline for temporarily offline page', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/140', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('FurAffinity Offline');
+    const response = await app.fetch('/view/140', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('FurAffinity Offline');
   });
 
   it('returns FA Down when FA returns 500', async () => {
-    const response = await app.inject({ method: 'GET', url: '/view/132', headers: { 'user-agent': DISCORD_UA } });
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('FA Down');
+    const response = await app.fetch('/view/132', { 'user-agent': DISCORD_UA });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('FA Down');
   });
 });
 
@@ -663,26 +639,22 @@ describe('cache', () => {
       ),
     );
 
-    await app.inject({ method: 'GET', url: '/view/999', headers: { 'user-agent': DISCORD_UA } });
+    await app.fetch('/view/999', { 'user-agent': DISCORD_UA });
     expect(fetchCount).toBe(1);
 
-    // Second request — MSW would still serve it (fetchCount would go to 2)
-    // but the result should come from cache (which doesn't re-invoke the handler since fetch is intercepted)
-    // Instead verify the result is served correctly on second call
-    const secondResponse = await app.inject({ method: 'GET', url: '/view/999', headers: { 'user-agent': DISCORD_UA } });
-    expect(secondResponse.statusCode).toBe(200);
-    expect(secondResponse.body).toContain('Cached Image');
-    // fetchCount should still be 1 since cache was populated
+    const secondResponse = await app.fetch('/view/999', { 'user-agent': DISCORD_UA });
+    expect(secondResponse.status).toBe(200);
+    expect(await secondResponse.text()).toContain('Cached Image');
     expect(fetchCount).toBe(1);
   });
 });
 
 describe('/oembed', () => {
   it('returns oEmbed JSON for image submission', async () => {
-    const response = await app.inject({ method: 'GET', url: '/oembed?id=123' });
-    expect(response.statusCode).toBe(200);
-    expect(response.headers['content-type']).toMatch(/^application\/json(?:;|$)/);
-    const json = response.json();
+    const response = await app.fetch('/oembed?id=123');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toMatch(/^application\/json(?:;|$)/);
+    const json = await response.json();
     expect(json).toEqual({
       version: '1.0',
       type: 'photo',
@@ -698,9 +670,9 @@ describe('/oembed', () => {
   });
 
   it('returns link metadata for non-photo submissions', async () => {
-    const response = await app.inject({ method: 'GET', url: '/oembed?id=126' });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({
+    const response = await app.fetch('/oembed?id=126');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
       version: '1.0',
       type: 'link',
       title: 'Test Story',
@@ -712,9 +684,9 @@ describe('/oembed', () => {
   });
 
   it('returns playable oEmbed metadata for video submissions', async () => {
-    const response = await app.inject({ method: 'GET', url: '/oembed?id=147' });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({
+    const response = await app.fetch('/oembed?id=147');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
       version: '1.0',
       type: 'video',
       title: 'Test Video',
@@ -729,12 +701,12 @@ describe('/oembed', () => {
   });
 
   it('returns 404 for non-embeddable type (flash)', async () => {
-    const response = await app.inject({ method: 'GET', url: '/oembed?id=128' });
-    expect(response.statusCode).toBe(404);
+    const response = await app.fetch('/oembed?id=128');
+    expect(response.status).toBe(404);
   });
 
   it('returns 400 for missing id', async () => {
-    const response = await app.inject({ method: 'GET', url: '/oembed' });
-    expect(response.statusCode).toBe(400);
+    const response = await app.fetch('/oembed');
+    expect(response.status).toBe(400);
   });
 });

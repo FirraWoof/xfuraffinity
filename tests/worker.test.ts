@@ -1,32 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker from '../src/worker.js';
+import { createWorkerRuntime } from './workerRuntime.js';
 
-function runtime(cached?: Response) {
-  const requests: Promise<unknown>[] = [];
-  const status = vi.fn(async (_request: Request) => new Response(null, { status: 204 }));
-  const put = vi.fn(async () => {});
-  vi.stubGlobal('caches', {
-    open: async () => ({ match: async () => cached, put }),
-  });
-  return {
-    put,
-    status,
-    wait: () => Promise.all(requests),
-    fetch(path: string, headers?: HeadersInit) {
-      return worker.fetch(
-        new Request(`https://app.example.com${path}`, { headers }),
-        { SESSION_A: 'test-a', SESSION_B: 'test-b', STATUS: { fetch: status } },
-        { waitUntil: (promise) => requests.push(promise) },
-      );
-    },
-  };
-}
-
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe('Workers upstream observations', () => {
   it.each(['/view/123', '/oembed?id=123'])('reports an upstream 5xx from %s', async (path) => {
-    const app = runtime();
+    const app = createWorkerRuntime();
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(null, { status: 503 })),
@@ -40,18 +22,52 @@ describe('Workers upstream observations', () => {
   });
 
   it('reports a FurAffinity connection failure', async () => {
-    const app = runtime();
+    const app = createWorkerRuntime();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('connection closed')));
 
-    await app.fetch('/view/123');
+    const response = await app.fetch('/view/123');
     await app.wait();
 
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.text()).toContain('An unexpected error occurred');
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'SubmissionRequest',
+        submissionId: 123,
+        submissionResult: 'error',
+        cached: false,
+      }),
+      expect.any(Error),
+    );
     expect(app.status).toHaveBeenCalledTimes(1);
     expect(await app.status.mock.calls[0][0].text()).toBe('failed');
   });
 
+  it.each([
+    ['unauthenticated', '<title>Login Required</title>'],
+    ['blocked', '<form id="challenge-form"></form>'],
+  ])('logs a %s preview as an upstream warning', async (submissionResult, html) => {
+    const app = createWorkerRuntime();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', async () => new Response(html));
+
+    const response = await app.fetch('/view/123');
+    await app.wait();
+
+    expect(response.status).toBe(200);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'SubmissionRequest', submissionId: 123, submissionResult }),
+    );
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('leaves the upstream status alone on a cache hit', async () => {
-    const app = runtime(Response.json({ type: 'notFound' }));
+    const app = createWorkerRuntime();
+    await app.put('https://example.com/__submission-cache/123', Response.json({ type: 'notFound' }));
     const upstream = vi.fn();
     vi.stubGlobal('fetch', upstream);
 
@@ -70,7 +86,7 @@ describe('Workers upstream observations', () => {
           <p>The page you are trying to reach is currently pending deletion by a request from its owner.</p>
         </div>
       </section>`;
-    const app = runtime();
+    const app = createWorkerRuntime();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal('fetch', async () => new Response(notice));
 
@@ -97,7 +113,7 @@ describe('Workers submission diagnostics', () => {
     ['/view/123/', 'preview'],
     ['/oembed?id=123', 'oembed'],
   ])('records the original upstream notice and response for %s', async (path, route) => {
-    const app = runtime();
+    const app = createWorkerRuntime();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const html = `
       <meta property="og:title" content="Private submission title">

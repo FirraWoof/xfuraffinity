@@ -4,7 +4,6 @@ import { parseSubmissionPage, SubmissionPageParseError, type SubmissionPageResul
 import type { AudioContentType, ContentType, SubmissionResult } from './submissionInfo.js';
 
 export type Session = { a: string; b: string };
-export type SaveUnexpectedPage = (id: number, html: string) => Promise<string>;
 
 export class FurAffinityConnectionError extends Error {
   constructor(cause: unknown) {
@@ -46,11 +45,7 @@ const BROWSER_HEADERS = {
   'Upgrade-Insecure-Requests': '1',
 };
 
-export async function fetchSubmissionInfo(
-  id: number,
-  session: Session,
-  saveUnexpectedPage?: SaveUnexpectedPage,
-): Promise<SubmissionResult> {
+export async function fetchSubmissionInfo(id: number, session: Session): Promise<SubmissionResult> {
   const submissionUrl = `${BASE_URL}/view/${id}`;
   const cookieHeader = `a=${session.a}; b=${session.b}`;
 
@@ -77,7 +72,7 @@ export async function fetchSubmissionInfo(
   } catch (err) {
     const pageFailure = err instanceof SubmissionPageParseError ? err : undefined;
     const finalUrl = new URL(response.url || submissionUrl);
-    const parseError = new FurAffinityPageError(
+    throw new FurAffinityPageError(
       {
         submissionId: id,
         parseFailure: pageFailure?.reason ?? 'unexpected parser error',
@@ -91,16 +86,6 @@ export async function fetchSubmissionInfo(
       },
       err,
     );
-    if (saveUnexpectedPage) {
-      try {
-        Object.assign(parseError, { unexpectedPagePath: await saveUnexpectedPage(id, html) });
-      } catch (saveErr) {
-        Object.assign(parseError, {
-          unexpectedPageSaveError: saveErr instanceof Error ? saveErr.message : String(saveErr),
-        });
-      }
-    }
-    throw parseError;
   }
 
   if (result.type === 'image') {

@@ -1,4 +1,4 @@
-import { fetchSubmissionInfo, type SaveUnexpectedPage, type Session } from './furaffinity/client.js';
+import { fetchSubmissionInfo, type Session } from './furaffinity/client.js';
 import type { SubmissionResult } from './furaffinity/submissionInfo.js';
 
 export const SUBMISSION_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -11,16 +11,12 @@ export type SubmissionCache = {
 
 export type SubmissionSource = (id: number) => Promise<{ result: SubmissionResult; cached: boolean }>;
 
-export function createSubmissionSource(
-  session: Session,
-  cache: SubmissionCache,
-  saveUnexpectedPage?: SaveUnexpectedPage,
-): SubmissionSource {
+export function createSubmissionSource(session: Session, cache: SubmissionCache): SubmissionSource {
   return async (id) => {
     const cached = await cache.get(id);
     if (cached) return { result: cached, cached: true };
 
-    const result = await fetchSubmissionInfo(id, session, saveUnexpectedPage);
+    const result = await fetchSubmissionInfo(id, session);
     if (CACHEABLE_TYPES.has(result.type)) await cache.put(id, result);
     return { result, cached: false };
   };
